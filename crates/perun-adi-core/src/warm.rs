@@ -1,0 +1,87 @@
+// Copyright 2026 lazyeel (https://github.com/lazyeel)
+// SPDX-License-Identifier: Apache-2.0
+
+//! Compact semantic state required by the independent warm-OTP executor.
+//!
+//! This is not a heap/RW dump. Shared lookup/layout values live in
+//! `warm_static`; each provisioning record supplies only its entry registers,
+//! one 384-byte direct-copy source and, when required, small auxiliary fields.
+
+use crate::warm_static;
+use crate::warmvm::CaseBundle;
+
+/// Size of the direct-copy source used by warm OTP.
+pub const DIRECT_COPY_LEN: usize = 384;
+/// Size of the optional source-32 field.
+pub const SOURCE32_LEN: usize = 32;
+/// Size of the first optional auxiliary field.
+pub const AUXILIARY_A_LEN: usize = 3;
+/// Size of the second optional auxiliary field.
+pub const AUXILIARY_B_LEN: usize = 23;
+
+const DIRECT_COPY_ADDRESS: u64 = 0x7ffff78d9180;
+const SOURCE32_ADDRESS: u64 = 0x7ffff780f2a4;
+const AUXILIARY_A_ADDRESS: u64 = 0x7ffff7878d48;
+const AUXILIARY_B_ADDRESS: u64 = 0x7ffff7878d7f;
+const ENTRY_IP: u64 = 0x7ffff75f13c0;
+const TSC_BASE: u64 = 0xd5f6dda000000;
+const OTP_ADDRESS: u64 = 0x7ffff78b0340;
+const OTP_LEN: usize = 28;
+
+/// Semantic warm state, without the native state file or full memory dumps.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WarmState {
+    /// Entry general-purpose registers of the OTP wrapper.
+    pub registers: [u64; 16],
+    /// Entry XMM registers of the OTP wrapper.
+    pub xmm: [[u8; 16]; 16],
+    /// The 384-byte source used by the measured direct-copy producer.
+    pub direct_copy: [u8; DIRECT_COPY_LEN],
+    /// Optional source-32 bytes required by some provisioned states.
+    pub source32: Option<[u8; SOURCE32_LEN]>,
+    /// First optional auxiliary field.
+    pub auxiliary_a: Option<[u8; AUXILIARY_A_LEN]>,
+    /// Second optional auxiliary field.
+    pub auxiliary_b: Option<[u8; AUXILIARY_B_LEN]>,
+}
+
+impl core::fmt::Debug for WarmState {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WarmState")
+            .field("direct_copy_len", &self.direct_copy.len())
+            .field("has_source32", &self.source32.is_some())
+            .field("has_auxiliary_a", &self.auxiliary_a.is_some())
+            .field("has_auxiliary_b", &self.auxiliary_b.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl WarmState {
+    /// Build the semantic case bundle consumed by [`crate::otp::run_otp`].
+    /// Static lookup ranges are shared; per-state fields are overlaid last.
+    pub fn to_case_bundle(&self) -> CaseBundle {
+        let mut seeds = warm_static::seed_ranges();
+        seeds.push((DIRECT_COPY_ADDRESS, self.direct_copy.to_vec()));
+        if let Some(source32) = self.source32 {
+            seeds.push((SOURCE32_ADDRESS, source32.to_vec()));
+        }
+        if let Some(auxiliary) = self.auxiliary_a {
+            seeds.push((AUXILIARY_A_ADDRESS, auxiliary.to_vec()));
+        }
+        if let Some(auxiliary) = self.auxiliary_b {
+            seeds.push((AUXILIARY_B_ADDRESS, auxiliary.to_vec()));
+        }
+        CaseBundle {
+            entry_ip: ENTRY_IP,
+            stop_rec: 0,
+            tsc_base: TSC_BASE,
+            otp_addr: OTP_ADDRESS,
+            otp: vec![0; OTP_LEN],
+            gpr: self.registers,
+            xmm: self.xmm,
+            seeds,
+            stubs: Vec::new(),
+            mem: Vec::new(),
+        }
+    }
+}

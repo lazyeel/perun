@@ -43,6 +43,7 @@
 //! 5    ptm             487
 //! 6    tk              16
 //! 7    spim            variable, optional
+//! 8    warm_state     variable, optional compact semantic warm state
 //! ```
 //!
 //! # Identity binding
@@ -75,6 +76,7 @@ use std::path::Path;
 
 use crate::identity::Identity;
 use crate::sha256;
+use crate::warm::WarmState;
 
 /// Magic of the Perun state container.
 pub const MAGIC: &[u8; 8] = b"PERUNST\0";
@@ -134,6 +136,8 @@ pub struct ProvisioningRecord {
     pub tk: [u8; TK_LEN],
     /// Optional SPIM returned by `startMachineProvisioning`.
     pub spim: Option<Vec<u8>>,
+    /// Optional compact semantic state for direct warm-OTP execution.
+    pub warm: Option<WarmState>,
 }
 
 impl ProvisioningRecord {
@@ -175,7 +179,14 @@ impl ProvisioningRecord {
             ptm,
             tk,
             spim: spim.map(<[u8]>::to_vec),
+            warm: None,
         })
+    }
+
+    /// Attach the compact semantic state used by [`crate::otp::run_otp`].
+    pub fn with_warm_state(mut self, warm: WarmState) -> Self {
+        self.warm = Some(warm);
+        self
     }
 
     fn encode_body(&self) -> Result<Vec<u8>, StateError> {
@@ -202,6 +213,9 @@ impl ProvisioningRecord {
             }
             put(&mut body, Tag::Spim, spim);
         }
+        if let Some(warm) = &self.warm {
+            put(&mut body, Tag::Warm, &encode_warm_state(warm));
+        }
         Ok(body)
     }
 
@@ -213,8 +227,9 @@ impl ProvisioningRecord {
         let mut ptm = None;
         let mut tk = None;
         let mut spim = None;
+        let mut warm = None;
 
-        let mut seen = 0u8;
+        let mut seen = 0u16;
         let mut last = None;
         let mut rest = body;
 
@@ -233,7 +248,7 @@ impl ProvisioningRecord {
             let value = &rest[3..3 + len];
             rest = &rest[3 + len..];
 
-            let bit = 1u8 << tag_byte;
+            let bit = 1u16 << tag_byte;
             if seen & bit != 0 {
                 return Err(StateError::DuplicateField(tag_byte));
             }
@@ -263,6 +278,7 @@ impl ProvisioningRecord {
                     }
                     spim = Some(value.to_vec());
                 }
+                Tag::Warm => warm = Some(decode_warm_state(value)?),
             }
         }
 
@@ -275,6 +291,7 @@ impl ProvisioningRecord {
             ptm: ptm.ok_or(StateError::MissingField(Tag::Ptm.byte()))?,
             tk: tk.ok_or(StateError::MissingField(Tag::Tk.byte()))?,
             spim,
+            warm,
         })
     }
 }
@@ -573,6 +590,7 @@ enum Tag {
     Ptm = 5,
     Tk = 6,
     Spim = 7,
+    Warm = 8,
 }
 
 impl Tag {
@@ -585,6 +603,7 @@ impl Tag {
             5 => Self::Ptm,
             6 => Self::Tk,
             7 => Self::Spim,
+            8 => Self::Warm,
             _ => return None,
         })
     }
@@ -657,6 +676,112 @@ fn put(out: &mut Vec<u8>, tag: Tag, value: &[u8]) {
     out.extend_from_slice(value);
 }
 
+const WARM_BASE_LEN: usize = 1 + 16 * 8 + 16 * 16 + crate::warm::DIRECT_COPY_LEN;
+
+fn encode_warm_state(state: &WarmState) -> Vec<u8> {
+    let mut flags = 0u8;
+    flags |= u8::from(state.source32.is_some());
+    flags |= u8::from(state.auxiliary_a.is_some()) << 1;
+    flags |= u8::from(state.auxiliary_b.is_some()) << 2;
+    let mut out = Vec::with_capacity(WARM_BASE_LEN + 32 + 3 + 23);
+    out.push(flags);
+    for register in state.registers {
+        out.extend_from_slice(&register.to_le_bytes());
+    }
+    for value in state.xmm {
+        out.extend_from_slice(&value);
+    }
+    out.extend_from_slice(&state.direct_copy);
+    if let Some(value) = state.source32 {
+        out.extend_from_slice(&value);
+    }
+    if let Some(value) = state.auxiliary_a {
+        out.extend_from_slice(&value);
+    }
+    if let Some(value) = state.auxiliary_b {
+        out.extend_from_slice(&value);
+    }
+    out
+}
+
+fn decode_warm_state(bytes: &[u8]) -> Result<WarmState, StateError> {
+    if bytes.len() < WARM_BASE_LEN {
+        return Err(StateError::FieldLength {
+            tag: Tag::Warm.byte(),
+            len: bytes.len(),
+        });
+    }
+    let flags = bytes[0];
+    if flags & !0x07 != 0 {
+        return Err(StateError::UnsupportedFlags(u32::from(flags)));
+    }
+    let mut at = 1;
+    let mut registers = [0u64; 16];
+    for register in &mut registers {
+        *register = u64::from_le_bytes(take_warm(bytes, &mut at, 8)?.try_into().unwrap());
+    }
+    let mut xmm = [[0u8; 16]; 16];
+    for value in &mut xmm {
+        value.copy_from_slice(take_warm(bytes, &mut at, 16)?);
+    }
+    let direct_copy = take_warm(bytes, &mut at, crate::warm::DIRECT_COPY_LEN)?
+        .try_into()
+        .unwrap();
+    let source32 = if flags & 1 != 0 {
+        Some(
+            take_warm(bytes, &mut at, crate::warm::SOURCE32_LEN)?
+                .try_into()
+                .unwrap(),
+        )
+    } else {
+        None
+    };
+    let auxiliary_a = if flags & 2 != 0 {
+        Some(
+            take_warm(bytes, &mut at, crate::warm::AUXILIARY_A_LEN)?
+                .try_into()
+                .unwrap(),
+        )
+    } else {
+        None
+    };
+    let auxiliary_b = if flags & 4 != 0 {
+        Some(
+            take_warm(bytes, &mut at, crate::warm::AUXILIARY_B_LEN)?
+                .try_into()
+                .unwrap(),
+        )
+    } else {
+        None
+    };
+    if at != bytes.len() {
+        return Err(StateError::FieldLength {
+            tag: Tag::Warm.byte(),
+            len: bytes.len(),
+        });
+    }
+    Ok(WarmState {
+        registers,
+        xmm,
+        direct_copy,
+        source32,
+        auxiliary_a,
+        auxiliary_b,
+    })
+}
+
+fn take_warm<'a>(bytes: &'a [u8], at: &mut usize, len: usize) -> Result<&'a [u8], StateError> {
+    if bytes.len().saturating_sub(*at) < len {
+        return Err(StateError::FieldLength {
+            tag: Tag::Warm.byte(),
+            len: bytes.len(),
+        });
+    }
+    let out = &bytes[*at..*at + len];
+    *at += len;
+    Ok(out)
+}
+
 fn fixed<const N: usize>(value: &[u8], tag: Tag) -> Result<[u8; N], StateError> {
     if value.len() != N {
         return Err(StateError::FieldLength {
@@ -697,6 +822,20 @@ mod tests {
             ptm: pattern(0x22),
             tk: pattern(0x33),
             spim: Some(pattern::<347>(0x44).to_vec()),
+            warm: None,
+        }
+    }
+
+    fn warm_state() -> WarmState {
+        WarmState {
+            registers: core::array::from_fn(|index| {
+                (index as u64).wrapping_mul(0x0101_0101_0101_0101)
+            }),
+            xmm: core::array::from_fn(|index| pattern(index as u8)),
+            direct_copy: pattern(0x53),
+            source32: Some(pattern(0x54)),
+            auxiliary_a: Some(pattern(0x55)),
+            auxiliary_b: Some(pattern(0x56)),
         }
     }
 
@@ -735,6 +874,9 @@ mod tests {
         if let Some(spim) = &record.spim {
             put(&mut body, Tag::Spim, spim);
         }
+        if let Some(warm) = &record.warm {
+            put(&mut body, Tag::Warm, &encode_warm_state(warm));
+        }
         body
     }
 
@@ -748,6 +890,27 @@ mod tests {
         without_spim.spim = None;
         let sealed = seal(&without_spim).unwrap();
         assert_eq!(open(&sealed, &identifier()).unwrap(), without_spim);
+    }
+
+    #[test]
+    fn container_round_trips_with_warm_state() {
+        let mut record = record();
+        record.warm = Some(warm_state());
+        let sealed = seal(&record).unwrap();
+        assert_eq!(open(&sealed, &identifier()).unwrap(), record);
+    }
+
+    #[test]
+    fn warm_state_rejects_reserved_flags() {
+        let mut bytes = encode_warm_state(&warm_state());
+        bytes[0] = 0x80;
+        let mut body = canonical_body(&record());
+        put(&mut body, Tag::Warm, &bytes);
+        let sealed = seal_body(&body, &record().identity);
+        assert_eq!(
+            open(&sealed, &identifier()).unwrap_err(),
+            StateError::UnsupportedFlags(0x80)
+        );
     }
 
     #[test]

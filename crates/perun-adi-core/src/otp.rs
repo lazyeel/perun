@@ -11,6 +11,7 @@
 //! from the initial stack, so recorded stub schedules and stop records are not
 //! inputs either.
 
+use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
@@ -208,7 +209,31 @@ fn host_call(vm: &mut Vm, target: u64, ret: u64, epoch: u64) -> Result<(), VmErr
 
 /// Execute the warm path with semantic ABI calls and return its OTP buffer.
 pub fn run_otp(program: Program, bundle: &CaseBundle, epoch: u64) -> Result<Vec<u8>, VmError> {
+    let (otp, _) = run_otp_impl(program, bundle, epoch, false)?;
+    Ok(otp)
+}
+
+/// Execute the same warm path and return the exact byte-address read set.
+/// This is a development measurement used to minimize warm-state seeds.
+pub fn run_otp_read_set(
+    program: Program,
+    bundle: &CaseBundle,
+    epoch: u64,
+) -> Result<(Vec<u8>, BTreeSet<u64>), VmError> {
+    let (otp, reads) = run_otp_impl(program, bundle, epoch, true)?;
+    Ok((otp, reads.expect("read tracking was enabled")))
+}
+
+fn run_otp_impl(
+    program: Program,
+    bundle: &CaseBundle,
+    epoch: u64,
+    track_reads: bool,
+) -> Result<(Vec<u8>, Option<BTreeSet<u64>>), VmError> {
     let mut vm = warmvm::prepare(bundle, program);
+    if track_reads {
+        vm.mem.enable_read_tracking();
+    }
     let return_address = vm.mem.read_uint(vm.gpr[RSP], 8)?;
     let mut steps = 0u64;
     loop {
@@ -236,5 +261,7 @@ pub fn run_otp(program: Program, bundle: &CaseBundle, epoch: u64) -> Result<Vec<
         }
         steps += 1;
     }
-    warmvm::otp(&vm, bundle)
+    let output = warmvm::otp(&vm, bundle)?;
+    let reads = vm.mem.read_log().map(|log| log.borrow().clone());
+    Ok((output, reads))
 }

@@ -690,3 +690,17 @@ Generated 512-instruction Rust functions bound stack frames without changing
 semantic boundaries; boxed test states avoid any special stack setting.
 Remaining priorities are own warm-state construction, cold MixerState genesis
 from SPIM/entropy, and initial End-state derivation from provisioning inputs.
+
+---
+
+## 31. Compact WarmState and PERUNST round-trip — 2026-11-28
+
+`warm::WarmState` plus optional PERUNST tag 8 now passes **7/7 states** through
+`seal → open → run_otp`, without full heap/RW dumps, a native state file or a
+trace schedule. The shared static layout has 49,079 nonzero bytes in 3,674
+non-executable ranges; per-state input is the entry register file, a 384-byte
+direct-copy source and optional 32/3/23-byte fields.
+
+This closes the compact constructor, not its full End genesis or clean
+acceptance. Details and measurements are in
+`research-runs/warm-state-compact-2026-11-28.md`.

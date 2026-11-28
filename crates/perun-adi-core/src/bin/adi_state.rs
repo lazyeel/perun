@@ -113,6 +113,7 @@ fn seal(args: &[String]) -> Result<(), String> {
         ptm: ptm.try_into().expect("length checked"),
         tk: tk.try_into().expect("length checked"),
         spim,
+        warm: None,
     };
     state::store(state_path, &record).map_err(|error| error.to_string())
 }

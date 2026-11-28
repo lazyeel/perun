@@ -6956,3 +6956,19 @@ frames; test checkpoint pairs are boxed and no `RUST_MIN_STACK` override is
 needed. The strict emitter now handles `cmovae` and logical ZF/CF semantics.
 Workspace tests, Clippy and 90 Python tests are green. Next are End-state
 genesis, own warm-state loading and cold MixerState generation.
+
+## 2026-11-28 — Compact WarmState works through PERUNST v1
+
+`warm::WarmState` and the optional `warm_state` TLV now provide
+**7/7-state OTP parity** through `PERUNST seal → open → run_otp`, with no full
+heap/RW dump, native `adi.pb`, trace schedule or native subprocess. Shared
+static layout is 49,079 nonzero bytes in 3,674 non-executable ranges; per-state
+input is the entry register file, a 384-byte direct-copy source and optional
+32/3/23-byte fields.
+
+The native state-file address is read zero times by the warm executor, so file
+substitution alone was not a solution. Delta minimization isolated the actual
+384-byte direct-copy source and the small auxiliary fields. PERUNST records
+without the optional field remain compatible. Full genesis of these fields by
+Rust End, clean-environment acceptance and cold MixerState generation remain
+open; see `research-runs/warm-state-compact-2026-11-28.md`.

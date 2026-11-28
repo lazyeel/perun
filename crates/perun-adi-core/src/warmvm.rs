@@ -21,7 +21,8 @@
 //!
 //! Nothing here is Apple-specific: the engine is a data-driven program.
 
-use std::collections::{HashMap, VecDeque};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -283,6 +284,7 @@ impl From<io::Error> for VmError {
 // -- paged memory ----------------------------------------------------------
 pub struct Memory {
     pages: HashMap<u64, Box<[u8; PAGE_SIZE]>>,
+    read_log: Option<RefCell<BTreeSet<u64>>>,
 }
 
 impl Default for Memory {
@@ -295,6 +297,7 @@ impl Memory {
     pub fn new() -> Self {
         Memory {
             pages: HashMap::new(),
+            read_log: None,
         }
     }
 
@@ -303,12 +306,25 @@ impl Memory {
         let _ = self.write_bytes(addr, data);
     }
 
+    /// Start recording every byte address read after this call.
+    pub fn enable_read_tracking(&mut self) {
+        self.read_log = Some(RefCell::new(BTreeSet::new()));
+    }
+
+    /// Byte addresses read since tracking was enabled.
+    pub fn read_log(&self) -> Option<&RefCell<BTreeSet<u64>>> {
+        self.read_log.as_ref()
+    }
+
     pub fn read_bytes(&self, mut addr: u64, out: &mut [u8]) -> Result<(), u64> {
         let mut off = 0usize;
         while off < out.len() {
             let page = addr >> PAGE_BITS;
             let within = (addr as usize) & (PAGE_SIZE - 1);
             let n = (PAGE_SIZE - within).min(out.len() - off);
+            if let Some(log) = &self.read_log {
+                log.borrow_mut().extend(addr..addr + n as u64);
+            }
             let p = self.pages.get(&page).ok_or(addr)?;
             out[off..off + n].copy_from_slice(&p[within..within + n]);
             addr += n as u64;

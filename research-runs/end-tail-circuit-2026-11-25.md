@@ -321,6 +321,12 @@ semantics were added to the strict emitter.
 Full workspace tests, Clippy and 90 Python tests pass. Initial semantic-state
 genesis and full `ProvisioningEnd` assembly remain open.
 
+Warm-state integration is now independently demonstrated in
+`research-runs/warm-state-compact-2026-11-28.md`: an optional PERUNST tag 8
+carries compact semantic warm state and passes **7/7 OTP states** without full
+heap/RW dumps or a required native `adi.pb`. This does not close its End
+genesis or clean acceptance.
+
 ## Remaining Track-B work
 
 1. Derive the initial pre-tail/tail semantic states from
