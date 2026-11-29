@@ -7,16 +7,34 @@
 use perun_adi_core::mixer::body_a;
 use perun_adi_core::mixer_bridge::transform_bridge;
 use perun_adi_core::mixer_genesis::{
-    transform_post_planter, MixerGenesisState, DATA_LEN, DEPOT_LEN, FRAME_LEN, HEAP_LEN,
+    transform_from_pre_planter, transform_planter, transform_post_planter, MixerGenesisState,
+    DATA_LEN, DEPOT_LEN, FRAME_LEN, HEAP_LEN,
 };
 use perun_adi_core::mixer_loop415::transform_loop415;
 use perun_adi_core::mixer_loop759::transform_loop759;
 use perun_adi_core::mixer_prefix::transform_prefix;
 use perun_adi_core::mixer_tail::transform_tail;
+use perun_adi_core::spim::Spim;
 use std::path::{Path, PathBuf};
 
 const STATE_LEN: usize = 128 + FRAME_LEN + HEAP_LEN + DEPOT_LEN + DATA_LEN;
 const CHECKPOINTS: usize = 6;
+// External prologue-call scratch outside the measured post-planter initial-read
+// set. The linked gate also requires exact body-A; these bytes are not claimed
+// as reconstructed native state.
+const UNMODELLED_PROLOGUE_SCRATCH: &[(usize, usize)] = &[
+    (0xAF8, 6),
+    (0xB08, 0x16),
+    (0xB20, 2),
+    (0xB28, 2),
+    (0x3E58, 6),
+    (0x41E1, 5),
+    (0x43CC, 2),
+    (0x4C08, 4),
+    (0x4C98, 8),
+    (0x4D04, 4),
+    (0x4F98, 4),
+];
 
 fn load_state(bytes: &[u8], checkpoint: usize) -> MixerGenesisState {
     let start = checkpoint * STATE_LEN;
@@ -42,22 +60,54 @@ fn load_state(bytes: &[u8], checkpoint: usize) -> MixerGenesisState {
 }
 
 fn assert_same_state(actual: &MixerGenesisState, expected: &MixerGenesisState, label: &str) {
-    assert_eq!(actual.registers, expected.registers, "{label}: registers");
-    assert_eq!(actual.frame, expected.frame, "{label}: frame");
-    assert_eq!(
-        actual.heap.as_slice(),
-        expected.heap.as_slice(),
-        "{label}: heap"
+    assert!(
+        actual.registers == expected.registers,
+        "{label}: registers diverged"
     );
-    assert_eq!(
-        actual.depot.as_slice(),
-        expected.depot.as_slice(),
-        "{label}: depot"
+    let different_offsets: Vec<usize> = actual
+        .frame
+        .iter()
+        .zip(&expected.frame)
+        .enumerate()
+        .filter_map(|(index, (left, right))| (left != right).then_some(index))
+        .collect();
+    assert!(
+        actual.frame == expected.frame,
+        "{label}: frame diverged at {} positions; offsets {:x?}",
+        different_offsets.len(),
+        different_offsets
     );
-    assert_eq!(
-        actual.data.as_slice(),
-        expected.data.as_slice(),
-        "{label}: relocated RW"
+    assert!(actual.heap == expected.heap, "{label}: heap diverged");
+    assert!(actual.depot == expected.depot, "{label}: depot diverged");
+    assert!(
+        actual.data == expected.data,
+        "{label}: relocated RW diverged"
+    );
+}
+
+fn assert_projected_state(actual: &MixerGenesisState, expected: &MixerGenesisState, label: &str) {
+    assert!(
+        actual.registers == expected.registers
+            && actual.heap == expected.heap
+            && actual.depot == expected.depot
+            && actual.data == expected.data,
+        "{label}: non-frame semantic state diverged"
+    );
+    let unexpected: Vec<usize> = actual
+        .frame
+        .iter()
+        .zip(&expected.frame)
+        .enumerate()
+        .filter_map(|(index, (left, right))| (left != right).then_some(index))
+        .filter(|index| {
+            !UNMODELLED_PROLOGUE_SCRATCH
+                .iter()
+                .any(|(start, length)| (*start..*start + *length).contains(index))
+        })
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "{label}: downstream-visible frame offsets diverged: {unexpected:x?}"
     );
 }
 
@@ -104,5 +154,51 @@ fn five_genesis_circuits_match_same_process_checkpoints_and_feed_the_mixer() {
     }
     eprintln!(
         "pure-Rust mixer genesis: 2 cases, 5/5 checkpointed stages, complete state parity, 160/160 body-A bytes"
+    );
+}
+
+#[test]
+fn complete_planter_chains_into_genesis_without_a_post_planter_oracle_state() {
+    let Some(root) = std::env::var_os("PERUN_MIXER_GENESIS_DIR").map(PathBuf::from) else {
+        eprintln!("PERUN_MIXER_GENESIS_DIR unset -- skipping the private pre-planter gate");
+        return;
+    };
+    if !root.join("case1.pre.bin").exists() {
+        eprintln!("no pre-planter states in this corpus -- skipping the linked planter gate");
+        return;
+    }
+    for case_name in ["case1", "case2"] {
+        let pre_bytes = read(&root.join(format!("{case_name}.pre.bin")));
+        assert_eq!(pre_bytes.len(), STATE_LEN);
+        let expected_bytes = read(&root.join(format!("{case_name}.bin")));
+        assert_eq!(expected_bytes.len(), STATE_LEN * CHECKPOINTS);
+        let spim_bytes = read(&root.join(format!("{case_name}.spim.bin")));
+        let spim = Spim::parse(&spim_bytes).expect("valid private SPIM");
+
+        let pre = load_state(&pre_bytes, 0);
+        let mut planted = pre.clone();
+        transform_planter(&mut planted, &spim);
+        let expected_planted = load_state(&expected_bytes, 0);
+        assert_projected_state(&planted, &expected_planted, &format!("{case_name}/planter"));
+
+        let mut combined = pre;
+        transform_from_pre_planter(&mut combined, &spim);
+        let expected_final = load_state(&expected_bytes, CHECKPOINTS - 1);
+        assert_projected_state(
+            &combined,
+            &expected_final,
+            &format!("{case_name}/pre-to-mixer"),
+        );
+
+        let cpim = read(&root.join(format!("{case_name}.cpim.bin")));
+        let mut mixer = combined.to_mixer_state();
+        let actual = body_a(&mut mixer);
+        assert!(
+            actual.as_slice() == &cpim[0x18..0xB8],
+            "{case_name}: pre-planter -> planter -> genesis -> mixer diverged"
+        );
+    }
+    eprintln!(
+        "pure-Rust linked planter: 2 cases, downstream-visible state parity, 160/160 body-A bytes"
     );
 }

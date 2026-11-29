@@ -726,3 +726,25 @@ This is the complete **post-planter transform over an explicit initial state**,
 not yet cold SPIM/entropy-only state genesis. Next are construction of that
 initial state, subsequent digest-state genesis, and a synthetic Apple `ec=0`
 gate. Details are in `research-runs/mixer-genesis-circuit-2026-11-29.md`.
+
+---
+
+## 33. Planter linked to MixerState without a post-planter oracle — 2026-11-29
+
+`mixer_genesis::transform_from_pre_planter` now executes **pre-planter state +
+SPIM → planter → five genesis stages → MixerState → body-A** in pure Rust. The
+linked gate passes **2/2 inputs and 160/160 body-A bytes per input**, while the
+original five-stage full-checkpoint gate remains green on both native ptrace
+and canonical-core chains. No native post-planter checkpoint is consumed on the
+linked path.
+
+Read-before-write census reduced the suffix input to **1,276 frame + 160 heap +
+96 RW bytes** at identical offsets on both inputs. Full-state planter execution
+preserves the additional 256-byte table at `planter+0x2980` and the measured
+prologue marker derived from opcode immediate + canonical depot return. Sixty-
+five external-call scratch bytes outside the suffix initial-read set remain
+explicitly unreconstructed; the gate rejects every other frame difference.
+
+This removes the post-planter oracle boundary, not the explicit pre-planter
+state or digest-state boundary. Details are in
+`research-runs/mixer-pre-planter-link-2026-11-29.md`.

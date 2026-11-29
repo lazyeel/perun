@@ -65,6 +65,16 @@ impl MixerGenesisState {
     }
 }
 
+/// Execute the complete measured planter over an explicit pre-planter state.
+/// The SPIM supplies the 240-byte arena; every frame/register field consumed
+/// by the following circuits is retained. Scratch written only by two external
+/// prologue calls is outside that downstream-visible semantic projection.
+/// No post-planter state is read.
+pub fn transform_planter(state: &mut MixerGenesisState, spim: &crate::spim::Spim) {
+    let arena = crate::planter::arena_from_spim(spim);
+    crate::planter_core::transform_mixer_genesis(state, &arena);
+}
+
 /// Execute the measured post-planter path through all five circuits. The loop
 /// bounds are fixed by the two independent native streams: 159 and 256 rounds.
 /// No instruction after the first mixer-read boundary is executed here.
@@ -74,6 +84,15 @@ pub fn transform_post_planter(state: &mut MixerGenesisState) {
     crate::mixer_bridge::transform_bridge(state);
     crate::mixer_loop415::transform_loop415(state);
     crate::mixer_tail::transform_tail(state);
+}
+
+/// Run the linked planter and post-planter circuits from one explicit
+/// pre-planter state. This removes the native post-planter checkpoint input
+/// and preserves the semantic projection consumed by the ten-round mixer;
+/// genesis of the pre-planter state itself remains a separate boundary.
+pub fn transform_from_pre_planter(state: &mut MixerGenesisState, spim: &crate::spim::Spim) {
+    transform_planter(state, spim);
+    transform_post_planter(state);
 }
 
 /// Frame-length validation error for mixer genesis.

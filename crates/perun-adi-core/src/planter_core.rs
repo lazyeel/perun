@@ -6,15 +6,14 @@
 //! Exact pure-Rust transcription of the complete planter genesis.
 //! No Apple machine code or runtime memory image is present in this module.
 
-use crate::planter_tables;
+use crate::{mixer_genesis::MixerGenesisState, planter_tables};
 
 pub(crate) const LIB_BASE: u64 = 0x7ffff7679000;
 const RBP: u64 = 0x7fffffffa1b0;
 const ARENA_BASE: u64 = 0x7ffff7814600;
-const PLANTER_BASE: u64 = RBP - 0x44a0;
+const DEPOT_BASE: u64 = 0x7ffff780f300;
 const SCHEDULE_OFFSET: u64 = 0x18d0;
 const STATIC_POINTERS: u64 = LIB_BASE + 0x184060;
-const FRAME_BOTTOM: u64 = RBP - 0x5000;
 const FRAME_LEN: usize = 0x6000;
 const SCHEDULE_LEN: usize = 0xf0;
 
@@ -55,40 +54,101 @@ impl PlanterCore {
             arena: *arena,
         };
         s.regs.rbp = RBP;
-        s.regs.rsi = 0x4d5;
-        s.regs.r13 = STATIC_POINTERS;
-        s.store(RBP - 0x1c0, 8, ARENA_BASE);
-        s.store(RBP - 0x30, 8, PLANTER_BASE);
-        s.store(RBP - 0x208, 8, PLANTER_BASE - 0x10);
-        s.store(RBP - 0x180, 8, PLANTER_BASE + 0x2980);
-        s.store(RBP - 0xb8, 8, 0x3530c296);
-        s.store(RBP - 0x1f0, 8, 0x8d3a63fb);
-        s.store(RBP - 0x108, 4, 0x81a7e77f);
-        s.store(RBP - 0xd8, 4, 0x1a2a37eb);
-        s.store(RBP - 0x110, 4, 0xd98e6ab6);
-        s.store(RBP - 0x1a8, 4, 0xcb61306c);
+        s.seed();
         s
+    }
+
+    fn seed(&mut self) {
+        self.regs.rsi = 0x4d5;
+        self.regs.r13 = STATIC_POINTERS;
+        let rbp = self.regs.rbp;
+        let planter = self.planter_base();
+        self.store(rbp - 0x1c0, 8, ARENA_BASE);
+        self.store(rbp - 0x30, 8, planter);
+        self.store(rbp - 0x208, 8, planter - 0x10);
+        self.store(rbp - 0x180, 8, planter + 0x2980);
+        self.store(rbp - 0xb8, 8, 0x3530c296);
+        self.store(rbp - 0x1f0, 8, 0x8d3a63fb);
+        self.store(rbp - 0x108, 4, 0x81a7e77f);
+        self.store(rbp - 0xd8, 4, 0x1a2a37eb);
+        self.store(rbp - 0x110, 4, 0xd98e6ab6);
+        self.store(rbp - 0x1a8, 4, 0xcb61306c);
+    }
+
+    fn from_mixer_genesis(state: &MixerGenesisState, arena: &[u8; 240]) -> Self {
+        let r = &state.registers;
+        let mut s = Self {
+            regs: Registers {
+                rax: r[0],
+                rbx: r[1],
+                rcx: r[2],
+                rdx: r[3],
+                rsi: r[4],
+                rdi: r[5],
+                rbp: r[6],
+                r8: r[8],
+                r9: r[9],
+                r10: r[10],
+                r11: r[11],
+                r12: r[12],
+                r13: r[13],
+                r14: r[14],
+                r15: r[15],
+            },
+            zf: false,
+            cf: false,
+            frame: state.frame.clone(),
+            arena: *arena,
+        };
+        s.seed();
+        s
+    }
+
+    fn finish_mixer_genesis(mut self, state: &mut MixerGenesisState) {
+        // Measured block-0 prologue: 0xdd7b0 loads this immediate, 0xdd7ba
+        // adds the first external call's DEPOT_BASE return, and 0xdd7c1 keeps
+        // the result in r13 for the stores at 0xdd876 and 0xdd893.
+        let marker = 0x5786769405fc6795u64.wrapping_add(DEPOT_BASE);
+        let rbp = self.regs.rbp;
+        self.store(rbp - 0xe30, 8, marker);
+        self.store(rbp - 0xcb0, 8, marker);
+        let r = self.regs;
+        let rsp = state.registers[7];
+        state.registers = [
+            r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, rsp, r.r8, r.r9, r.r10, r.r11, r.r12,
+            r.r13, r.r14, r.r15,
+        ];
+        state.frame = self.frame;
+    }
+
+    fn frame_bottom(&self) -> u64 {
+        self.regs.rbp.wrapping_sub(0x5000)
+    }
+
+    fn planter_base(&self) -> u64 {
+        self.regs.rbp.wrapping_sub(0x44a0)
     }
 
     fn link(&mut self) {
         // The only data carried between rounds: four output-dependent masks.
-        let a = self.load(RBP - 0x78, 4) ^ 0x75f919ee;
-        let b = self.load(RBP - 0xd0, 4) ^ 0x72808175;
-        let c = self.load(RBP - 0x70, 4) ^ 0x5e280a83;
-        let d = self.load(RBP - 0x80, 4) ^ 0x1841dc71;
-        self.store(RBP - 0x1a8, 4, a);
-        self.store(RBP - 0x110, 4, b);
-        self.store(RBP - 0xd8, 4, c);
-        self.store(RBP - 0x108, 4, d);
-        let cursor = self.load(RBP - 0xb8, 8).wrapping_add(0x10);
-        self.store(RBP - 0xb8, 8, cursor);
+        let a = self.load(self.regs.rbp - 0x78, 4) ^ 0x75f919ee;
+        let b = self.load(self.regs.rbp - 0xd0, 4) ^ 0x72808175;
+        let c = self.load(self.regs.rbp - 0x70, 4) ^ 0x5e280a83;
+        let d = self.load(self.regs.rbp - 0x80, 4) ^ 0x1841dc71;
+        self.store(self.regs.rbp - 0x1a8, 4, a);
+        self.store(self.regs.rbp - 0x110, 4, b);
+        self.store(self.regs.rbp - 0xd8, 4, c);
+        self.store(self.regs.rbp - 0x108, 4, d);
+        let cursor = self.load(self.regs.rbp - 0xb8, 8).wrapping_add(0x10);
+        self.store(self.regs.rbp - 0xb8, 8, cursor);
         self.regs.rsi = 0x4d5;
         self.regs.r13 = STATIC_POINTERS;
     }
 
     fn read8(&self, address: u64) -> u8 {
-        if address >= FRAME_BOTTOM && address < FRAME_BOTTOM + FRAME_LEN as u64 {
-            return self.frame[(address - FRAME_BOTTOM) as usize];
+        let bottom = self.frame_bottom();
+        if address >= bottom && address < bottom + FRAME_LEN as u64 {
+            return self.frame[(address - bottom) as usize];
         }
         if address >= ARENA_BASE && address < ARENA_BASE + self.arena.len() as u64 {
             return self.arena[(address - ARENA_BASE) as usize];
@@ -110,17 +170,18 @@ impl PlanterCore {
 
     fn store(&mut self, address: u64, size: usize, value: u64) {
         assert!(matches!(size, 1 | 2 | 4 | 8));
+        let bottom = self.frame_bottom();
         assert!(
-            address >= FRAME_BOTTOM && address + size as u64 <= FRAME_BOTTOM + FRAME_LEN as u64,
+            address >= bottom && address + size as u64 <= bottom + FRAME_LEN as u64,
             "unclassified planter write at {address:#x}"
         );
-        let offset = (address - FRAME_BOTTOM) as usize;
+        let offset = (address - bottom) as usize;
         self.frame[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
     }
 
     fn schedule(&self) -> [u8; SCHEDULE_LEN] {
-        let address = PLANTER_BASE + SCHEDULE_OFFSET;
-        let offset = (address - FRAME_BOTTOM) as usize;
+        let address = self.planter_base() + SCHEDULE_OFFSET;
+        let offset = (address - self.frame_bottom()) as usize;
         let mut out = [0u8; SCHEDULE_LEN];
         out.copy_from_slice(&self.frame[offset..offset + SCHEDULE_LEN]);
         out
@@ -131,8 +192,8 @@ impl PlanterCore {
         let offsets = [0xd60usize, 0x1390, 0x1a00, 0x1f30, 0x2460, 0xc50, 0x1280];
         let mut tables = [[0u8; 256]; 7];
         for (table, window_offset) in tables.iter_mut().zip(offsets) {
-            let address = PLANTER_BASE + window_offset as u64;
-            let offset = (address - FRAME_BOTTOM) as usize;
+            let address = self.planter_base() + window_offset as u64;
+            let offset = (address - self.frame_bottom()) as usize;
             table.copy_from_slice(&self.frame[offset..offset + 256]);
         }
         tables
@@ -238,6 +299,24 @@ pub(crate) fn expand(arena: &[u8; 240]) -> ([u8; SCHEDULE_LEN], [[u8; 256]; 7]) 
     (s.schedule(), s.window_tables())
 }
 
+/// Execute the same measured planter over a complete explicit native state.
+/// Unlike `expand`, this preserves every frame/register side effect needed by
+/// the subsequent mixer-genesis circuits. Heap, depot and RW remain untouched.
+pub(crate) fn transform_mixer_genesis(state: &mut MixerGenesisState, arena: &[u8; 240]) {
+    let mut s = PlanterCore::from_mixer_genesis(state, arena);
+    for block in 0..15 {
+        if block != 0 {
+            s.link();
+        }
+        round_core(&mut s);
+    }
+    post_schedule_setup(&mut s);
+    for _ in 0..256 {
+        window_iteration(&mut s);
+    }
+    s.finish_mixer_genesis(state);
+}
+
 #[allow(clippy::all, unused_parens)]
 fn round_core(s: &mut PlanterCore) {
     // 0xdd92b: mov rax, qword ptr [rbp - 0xb8]
@@ -261,6 +340,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1u64;
         let _v = alu_or(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd93f: mov r14, qword ptr [rbp - 0x1c0]
     {
@@ -283,6 +364,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x53u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd950: lea eax, [rdx + rdx]
     {
@@ -302,6 +385,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xd2u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd957: sub dl, al
     {
@@ -323,6 +408,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd95e: xor rcx, 0xab
     {
@@ -330,6 +417,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xabu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd965: lea eax, [rsi - 0x316]
     {
@@ -357,6 +446,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3au64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd97c: mov eax, ecx
     {
@@ -397,6 +488,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6u64;
         let _v = alu_or(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd990: mov rbx, rsi
     {
@@ -419,6 +512,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3u64;
         let _v = alu_or(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd99d: movzx edx, byte ptr [r14 + rcx]
     {
@@ -436,6 +531,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x32u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd9a9: movzx edi, al
     {
@@ -455,6 +552,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x53u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd9b3: mov rcx, r8
     {
@@ -467,6 +566,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4bu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd9ba: lea eax, [rbx - 0x374]
     {
@@ -515,6 +616,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd9dc: movzx esi, al
     {
@@ -527,6 +630,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdd9e1: lea eax, [rbx - 0x3e2]
     {
@@ -583,6 +688,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda0d: sub al, dl
     {
@@ -602,6 +709,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xau64;
         let _v = alu_or(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda16: movzx ecx, byte ptr [r14 + rcx]
     {
@@ -619,6 +728,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc0u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda25: movzx r15d, byte ptr [r9 + rdi - 0x30aeebf2]
     {
@@ -634,6 +745,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x22u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda32: mov r9d, r15d
     {
@@ -673,6 +786,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe1u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda52: movzx ebx, byte ptr [rdx + rdi - 0x9a07fef]
     {
@@ -688,6 +803,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x75u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda5e: sub bl, dil
     {
@@ -721,6 +838,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb8u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda6d: sub dil, bl
     {
@@ -735,6 +854,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda73: sub r15b, cl
     {
@@ -768,6 +889,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda82: xor cl, 0x85
     {
@@ -775,6 +898,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x85u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda85: mov ebx, edi
     {
@@ -799,6 +924,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda8e: sub cl, bl
     {
@@ -820,6 +947,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda96: xor cl, 0x11
     {
@@ -827,6 +956,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x11u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdda99: movzx r12d, cl
     {
@@ -846,6 +977,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddaa4: mov rsi, r11
     {
@@ -858,6 +991,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4u64;
         let _v = alu_or(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddaab: movzx esi, byte ptr [r14 + rsi]
     {
@@ -870,6 +1005,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf9u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddab7: mov rcx, rdx
     {
@@ -896,6 +1033,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x75u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddacd: sub bl, sil
     {
@@ -929,6 +1068,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x30u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddadd: sub dil, sil
     {
@@ -962,6 +1103,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddaec: xor bl, 0xae
     {
@@ -969,6 +1112,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xaeu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddaef: add bl, 0x6e
     {
@@ -983,6 +1128,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddaf5: mov rsi, r11
     {
@@ -995,6 +1142,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9u64;
         let _v = alu_or(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddafc: movzx esi, byte ptr [r14 + rsi]
     {
@@ -1012,6 +1161,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3du64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb07: lea edx, [rdi + rdi]
     {
@@ -1031,6 +1182,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4cu64;
         let _v = alu_and(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb10: sub dil, dl
     {
@@ -1045,6 +1198,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x22u64;
         let _v = alu_or(8, _a, _b);
         s.regs.r8 = (s.regs.r8 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb17: sub r10b, r8b
     {
@@ -1073,6 +1228,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xff);
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb24: xor al, 0xf2
     {
@@ -1080,6 +1237,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf2u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb26: movzx eax, al
     {
@@ -1099,6 +1258,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x10u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb2f: movzx r8d, bl
     {
@@ -1118,6 +1279,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb3a: mov rax, r11
     {
@@ -1130,6 +1293,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xfu64;
         let _v = alu_or(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb41: movzx edx, byte ptr [r14 + rax]
     {
@@ -1148,6 +1313,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb3u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb51: mov qword ptr [rbp - 0x48], rdx
     {
@@ -1168,6 +1335,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb5c: xor rsi, 0xc5
     {
@@ -1175,6 +1344,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc5u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb63: mov eax, edx
     {
@@ -1230,6 +1401,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1bu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb84: add bl, dil
     {
@@ -1260,6 +1433,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8u64;
         let _v = alu_or(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddb98: movzx eax, byte ptr [r14 + rax]
     {
@@ -1277,6 +1452,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x45u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddba4: movzx edx, byte ptr [rcx + rdx - 0x9a07fef]
     {
@@ -1292,6 +1469,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x75u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddbae: sub dl, al
     {
@@ -1325,6 +1504,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x92u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddbbb: sub dil, al
     {
@@ -1344,6 +1525,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbu64;
         let _v = alu_or(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddbc5: movzx edx, byte ptr [r14 + rax]
     {
@@ -1361,6 +1544,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc0u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddbd4: mov eax, esi
     {
@@ -1394,6 +1579,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddbea: mov rdx, r10
     {
@@ -1406,6 +1593,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddbf1: movzx esi, byte ptr [r14 + rdx]
     {
@@ -1423,6 +1612,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2eu64;
         let _v = alu_and(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddbfc: sub sil, dl
     {
@@ -1451,6 +1642,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xff);
         let _v = alu_or(8, _a, _b);
         s.regs.r15 = (s.regs.r15 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc0a: xor r15b, 0xb4
     {
@@ -1458,6 +1651,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb4u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r15 = (s.regs.r15 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc0e: movzx edx, r15b
     {
@@ -1482,6 +1677,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc1c: xor bl, 0xe
     {
@@ -1489,6 +1686,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xeu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc1f: movzx eax, bl
     {
@@ -1508,6 +1707,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc28: add dil, 0x49
     {
@@ -1534,6 +1735,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5u64;
         let _v = alu_and(8, _a, _b);
         s.regs.r10 = (s.regs.r10 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc37: mov eax, edi
     {
@@ -1553,6 +1756,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc3d: sub r10b, al
     {
@@ -1574,6 +1779,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.r10 = (s.regs.r10 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc47: add sil, 0x17
     {
@@ -1611,6 +1818,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x22u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc62: mov ecx, ebx
     {
@@ -1630,6 +1839,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc69: sub cl, dl
     {
@@ -1658,6 +1869,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_or(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc73: xor bl, 0x3c
     {
@@ -1665,6 +1878,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3cu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc76: movzx ecx, bl
     {
@@ -1684,6 +1899,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r12 & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc7f: mov eax, ecx
     {
@@ -1696,6 +1913,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7f3e6947u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc86: and r12d, 0xc0c0006
     {
@@ -1703,6 +1922,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc0c0006u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc8d: xor r12d, eax
     {
@@ -1710,6 +1931,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddc90: add r12d, r12d
     {
@@ -1746,6 +1969,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5u64;
         let _v = alu_or(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddca6: movzx eax, byte ptr [r14 + rax]
     {
@@ -1763,6 +1988,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdau64;
         let _v = alu_and(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddcb1: sub al, cl
     {
@@ -1789,6 +2016,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1au64;
         let _v = alu_and(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddcbb: sub al, cl
     {
@@ -1820,6 +2049,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddcc7: lea eax, [rcx + rcx]
     {
@@ -1839,6 +2070,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1au64;
         let _v = alu_and(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddcce: sub cl, al
     {
@@ -1860,6 +2093,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddcd6: xor rsi, 0xf5
     {
@@ -1867,6 +2102,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf5u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddcdd: mov eax, esi
     {
@@ -1905,6 +2142,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7u64;
         let _v = alu_or(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddcf3: movzx edx, byte ptr [r14 + rax]
     {
@@ -1922,6 +2161,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1bu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddcff: mov eax, esi
     {
@@ -1957,6 +2198,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddd10: movzx ecx, al
     {
@@ -1969,6 +2212,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddd16: xor bl, 0x22
     {
@@ -1976,6 +2221,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x22u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddd19: movzx eax, bl
     {
@@ -1995,6 +2242,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddd21: lea eax, [rcx + rcx]
     {
@@ -2007,6 +2256,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9cd2ba6u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddd29: sub ecx, eax
     {
@@ -2046,6 +2297,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddd3c: mov rsi, rax
     {
@@ -2100,6 +2353,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddd64: mov ebx, dword ptr [r8 + rsi*4 - 0x3a606907]
     {
@@ -2165,6 +2420,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x84u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddd99: mov eax, r12d
     {
@@ -2177,6 +2434,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddd9f: mov esi, dword ptr [r8 + r12*4 - 0x3a606907]
     {
@@ -2205,6 +2464,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc0u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r10 = (s.regs.r10 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdddb1: movzx r13d, r10b
     {
@@ -2224,6 +2485,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdddbc: lea eax, [r13 + r13]
     {
@@ -2236,6 +2499,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4ec83062u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdddc6: sub r13d, eax
     {
@@ -2270,6 +2535,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbeu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddddf: mov eax, r13d
     {
@@ -2282,6 +2549,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddde5: mov ecx, dword ptr [r8 + r13*4 - 0x3a606907]
     {
@@ -2333,6 +2602,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcu64;
         let _v = alu_or(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde0e: movzx eax, byte ptr [r14 + rax]
     {
@@ -2345,6 +2616,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x82u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde19: mov rcx, qword ptr [rbp - 0xe0]
     {
@@ -2365,6 +2638,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x75u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde2a: sub cl, al
     {
@@ -2398,6 +2673,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5cu64;
         let _v = alu_and(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde37: sub cl, al
     {
@@ -2431,6 +2708,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde44: mov eax, ebx
     {
@@ -2443,6 +2722,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde48: mov edx, eax
     {
@@ -2455,6 +2736,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde4d: xor dl, bl
     {
@@ -2462,6 +2745,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde4f: not dl
     {
@@ -2495,6 +2780,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde59: mov rdx, qword ptr [rbp - 0x48]
     {
@@ -2522,6 +2809,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffffc0u64), 1);
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde6c: xor al, 0x4e
     {
@@ -2529,6 +2818,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4eu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde6e: movzx eax, al
     {
@@ -2553,6 +2844,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde7b: mov rcx, r10
     {
@@ -2570,6 +2863,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xeu64;
         let _v = alu_or(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde85: movzx eax, byte ptr [r14 + rax]
     {
@@ -2582,6 +2877,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x78u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdde8e: mov rdx, qword ptr [rbp - 0xa0]
     {
@@ -2607,6 +2904,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x22u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddea2: mov r11d, ebx
     {
@@ -2631,6 +2930,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdu64;
         let _v = alu_or(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddeae: movzx edx, byte ptr [r14 + rax]
     {
@@ -2648,6 +2949,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9au64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddeb8: lea eax, [rcx + rcx]
     {
@@ -2667,6 +2970,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf0u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddebf: sub cl, al
     {
@@ -2688,6 +2993,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddec6: xor rdx, 0x62
     {
@@ -2695,6 +3002,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x62u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddeca: mov eax, edx
     {
@@ -2728,6 +3037,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(8, _a, _b);
         s.regs.r10 = (s.regs.r10 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddee0: sub r11b, r10b
     {
@@ -2756,6 +3067,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xff);
         let _v = alu_or(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddeed: xor bl, 0x12
     {
@@ -2763,6 +3076,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x12u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddef0: movzx edx, bl
     {
@@ -2782,6 +3097,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddef9: xor cl, 0xe2
     {
@@ -2789,6 +3106,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe2u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddefc: add al, cl
     {
@@ -2803,6 +3122,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xabu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf00: movzx ecx, al
     {
@@ -2822,6 +3143,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf08: lea eax, [rcx + rcx]
     {
@@ -2834,6 +3157,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xacf9f4e4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf10: sub ecx, eax
     {
@@ -2873,6 +3198,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf24: mov rcx, rax
     {
@@ -2891,6 +3218,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf31: mov r14d, dword ptr [r8 + rcx*4 - 0x3a606907]
     {
@@ -2926,6 +3255,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf4e: sub esi, r12d
     {
@@ -2953,6 +3284,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6823cc4au64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf5e: neg eax
     {
@@ -2989,6 +3322,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1a08f312u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf76: lea edx, [rcx + rcx]
     {
@@ -3001,6 +3336,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6823cc4au64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf7f: neg edx
     {
@@ -3025,6 +3362,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf8d: mov edx, ecx
     {
@@ -3051,6 +3390,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6823cc4au64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddf9a: sub edx, ecx
     {
@@ -3101,6 +3442,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x68u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddfbf: mov esi, dword ptr [rsi + rcx*4 - 0x2639e47]
     {
@@ -3146,6 +3489,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddfdb: mov esi, ebx
     {
@@ -3173,6 +3518,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb0u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddff0: mov esi, dword ptr [r14 + rsi*4 - 0x149cc306]
     {
@@ -3189,6 +3536,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xddffe: sub esi, ebx
     {
@@ -3235,6 +3584,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde01d: mov ebx, dword ptr [rax + rdi*4 - 0x7d7a6773]
     {
@@ -3256,6 +3607,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde02a: sub ebx, edi
     {
@@ -3270,6 +3623,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde02e: xor ecx, esi
     {
@@ -3277,6 +3632,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde030: xor ecx, r9d
     {
@@ -3284,6 +3641,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde033: add edx, 0x3411e625
     {
@@ -3298,6 +3657,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde03b: xor ecx, 0xf1
     {
@@ -3305,6 +3666,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf1u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde041: mov r11d, ecx
     {
@@ -3360,6 +3723,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x11u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde069: mov edx, ecx
     {
@@ -3372,6 +3737,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde071: mov eax, dword ptr [r14 + rax*4 - 0x149cc306]
     {
@@ -3395,6 +3762,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde07d: mov rcx, qword ptr [rbp - 0xf0]
     {
@@ -3407,6 +3776,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde087: mov rdx, qword ptr [rbp - 0xb0]
     {
@@ -3444,6 +3815,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5394cc16u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde0a3: neg ecx
     {
@@ -3480,6 +3853,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x14e53305u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde0b8: lea esi, [rdx + rdx]
     {
@@ -3492,6 +3867,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5394cc16u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde0c1: neg esi
     {
@@ -3516,6 +3893,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde0ce: mov esi, edx
     {
@@ -3542,6 +3921,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5394cc16u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde0db: sub esi, edx
     {
@@ -3573,6 +3954,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x57u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde0ea: mov r12, r10
     {
@@ -3594,6 +3977,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde0f8: sub edi, edx
     {
@@ -3618,6 +4003,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbau64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde10b: mov r8, qword ptr [rbp - 0x40]
     {
@@ -3658,6 +4045,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde125: xor eax, ecx
     {
@@ -3665,6 +4054,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde127: xor eax, edi
     {
@@ -3672,6 +4063,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde129: add esi, 0x29ca660b
     {
@@ -3686,6 +4079,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde131: xor eax, 0x50
     {
@@ -3693,6 +4088,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x50u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde134: mov edi, eax
     {
@@ -3740,6 +4137,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde155: mov eax, edi
     {
@@ -3752,6 +4151,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde15a: mov r10, qword ptr [rbp - 0x38]
     {
@@ -3792,6 +4193,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde174: mov qword ptr [rbp - 0x200], r11
     {
@@ -3810,6 +4213,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde181: mov edx, dword ptr [r10 + r11*4 - 0x3a606907]
     {
@@ -3865,6 +4270,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde1a7: mov esi, ecx
     {
@@ -3877,6 +4284,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde1af: mov eax, dword ptr [r14 + rax*4 - 0x149cc306]
     {
@@ -3900,6 +4309,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde1bd: mov rdx, qword ptr [rbp - 0xc8]
     {
@@ -3932,6 +4343,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde1d3: lea ecx, [rdx + rdx]
     {
@@ -3944,6 +4357,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7c66dd96u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde1dc: neg ecx
     {
@@ -3985,6 +4400,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1f19b765u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde1f6: mov r13d, ecx
     {
@@ -3997,6 +4414,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7e736ecbu64;
         let _v = alu_and(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde200: and esi, 0x40400000
     {
@@ -4004,6 +4423,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x40400000u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde206: xor esi, r13d
     {
@@ -4011,6 +4432,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r13 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde209: add esi, esi
     {
@@ -4042,6 +4465,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde219: mov esi, ecx
     {
@@ -4068,6 +4493,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7c66dd96u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde226: sub esi, ecx
     {
@@ -4099,6 +4526,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa4u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde237: mov r13d, dword ptr [r12 + rcx*4 - 0x7d7a6773]
     {
@@ -4115,6 +4544,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde242: sub r13d, ecx
     {
@@ -4134,6 +4565,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde24f: mov edx, dword ptr [r8 + rcx*4 - 0x2639e47]
     {
@@ -4169,6 +4602,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r13 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde266: xor eax, r11d
     {
@@ -4176,6 +4611,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde269: xor eax, ecx
     {
@@ -4183,6 +4620,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde26b: add esi, 0x3e336ecb
     {
@@ -4197,6 +4636,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde273: xor eax, 0xe4
     {
@@ -4204,6 +4645,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe4u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde278: mov ecx, eax
     {
@@ -4250,6 +4693,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe9u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde298: mov ecx, eax
     {
@@ -4262,6 +4707,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde29d: mov r11d, dword ptr [r10 + rax*4 - 0x3a606907]
     {
@@ -4296,6 +4743,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde2b3: sub r11d, eax
     {
@@ -4333,6 +4782,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb6u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde2cd: mov eax, dword ptr [r12 + rcx*4 - 0x7d7a6773]
     {
@@ -4354,6 +4805,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde2db: sub eax, ecx
     {
@@ -4378,6 +4831,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde2e5: mov r11d, ecx
     {
@@ -4395,6 +4850,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde2f2: mov edx, dword ptr [rbp - 0x138]
     {
@@ -4434,6 +4891,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2b53ed4au64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde30f: sub r9d, edx
     {
@@ -4467,6 +4926,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xad4fb52u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde324: lea r12d, [rcx + rcx]
     {
@@ -4479,6 +4940,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2b53ed4au64;
         let _v = alu_and(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde32f: neg r12d
     {
@@ -4503,6 +4966,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde340: mov ecx, r12d
     {
@@ -4529,6 +4994,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x621ead4eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde350: sub ecx, r12d
     {
@@ -4555,6 +5022,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde35f: xor r12d, 0x24a6a002
     {
@@ -4562,6 +5031,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x24a6a002u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde366: xor ecx, 0x310f56a7
     {
@@ -4569,6 +5040,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x310f56a7u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde36c: mov edx, ecx
     {
@@ -4593,6 +5066,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xea56095au64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde37b: add r12d, 1
     {
@@ -4607,6 +5082,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde382: lea edx, [r12 + r12]
     {
@@ -4619,6 +5096,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2b53ed4au64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde38c: neg edx
     {
@@ -4643,6 +5122,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde39b: add edx, ecx
     {
@@ -4657,6 +5138,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcfu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde3a4: mov r12, r14
     {
@@ -4678,6 +5161,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde3b6: sub r14d, r11d
     {
@@ -4697,6 +5182,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x52u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde3c0: mov r9, qword ptr [rbp - 0x40]
     {
@@ -4737,6 +5224,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde3db: xor eax, r14d
     {
@@ -4744,6 +5233,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r14 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde3de: xor eax, edx
     {
@@ -4751,6 +5242,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde3e0: xor eax, 0x8e
     {
@@ -4758,6 +5251,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8eu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde3e5: mov r11d, eax
     {
@@ -4799,6 +5294,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x55u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde401: mov edx, eax
     {
@@ -4811,6 +5308,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde406: mov r14d, dword ptr [r10 + rax*4 - 0x3a606907]
     {
@@ -4845,6 +5344,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde41c: sub r14d, eax
     {
@@ -4864,6 +5365,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x85u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde426: mov r10d, dword ptr [r12 + rax*4 - 0x149cc306]
     {
@@ -4885,6 +5388,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde436: sub r10d, esi
     {
@@ -4899,6 +5404,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde43c: sub ebx, edi
     {
@@ -4926,6 +5433,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x690d281eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde44c: neg esi
     {
@@ -4962,6 +5471,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1a434a07u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde461: lea ebx, [rdi + rdi]
     {
@@ -4974,6 +5485,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x690d281eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde46a: neg ebx
     {
@@ -4998,6 +5511,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x86u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde47b: shr r8d, 7
     {
@@ -5012,6 +5527,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x30u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde483: sub edx, r8d
     {
@@ -5038,6 +5555,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7617cce1u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde494: add ebx, 0xaacf9345
     {
@@ -5057,6 +5576,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdcd85fa5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde4a2: add ecx, 1
     {
@@ -5071,6 +5592,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde4a7: lea ebx, [rcx + rcx]
     {
@@ -5083,6 +5606,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xed5f422au64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde4b0: neg ebx
     {
@@ -5107,6 +5632,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde4bd: xor edi, esi
     {
@@ -5114,6 +5641,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde4bf: mov ebx, edi
     {
@@ -5140,6 +5669,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x690d281eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde4cc: sub ebx, edi
     {
@@ -5166,6 +5697,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x34u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde4d9: mov edi, dword ptr [r13 + rdx*4 - 0x7d7a6773]
     {
@@ -5182,6 +5715,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde4e4: sub edi, edx
     {
@@ -5201,6 +5736,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde4f0: mov r8, qword ptr [rbp - 0xb0]
     {
@@ -5238,6 +5775,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8au64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde511: mov edx, dword ptr [r9 + rax*4 - 0x2639e47]
     {
@@ -5273,6 +5812,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde528: xor ecx, 0x5588014f
     {
@@ -5280,6 +5821,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5588014fu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde52e: add ecx, 0xaacf9344
     {
@@ -5294,6 +5837,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde536: xor edx, esi
     {
@@ -5301,6 +5846,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde538: xor edx, edi
     {
@@ -5308,6 +5855,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde53a: add ebx, 0x3486940f
     {
@@ -5322,6 +5871,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde542: mov dword ptr [rbp - 0xb0], edx
     {
@@ -5380,6 +5931,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe7u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde572: mov esi, dword ptr [r13 + rax*4 - 0x7d7a6773]
     {
@@ -5396,6 +5949,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde57d: sub esi, eax
     {
@@ -5415,6 +5970,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x54u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde589: mov r10, r9
     {
@@ -5455,6 +6012,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde5a2: mov esi, dword ptr [rbp - 0xe8]
     {
@@ -5467,6 +6026,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde5aa: mov eax, esi
     {
@@ -5479,6 +6040,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x37u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde5af: mov r15, r12
     {
@@ -5500,6 +6063,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde5c0: sub eax, esi
     {
@@ -5519,6 +6084,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x58193de8u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde5cc: neg esi
     {
@@ -5555,6 +6122,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x16064f7au64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde5e2: lea ebx, [rdi + rdi]
     {
@@ -5567,6 +6136,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x58193de8u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde5eb: neg ebx
     {
@@ -5591,6 +6162,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde5f8: mov ebx, edi
     {
@@ -5617,6 +6190,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x58193de8u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde605: sub ebx, edi
     {
@@ -5631,6 +6206,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde609: xor ecx, eax
     {
@@ -5638,6 +6215,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde60b: add ebx, 0x2c0c9ef4
     {
@@ -5652,6 +6231,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde613: xor ecx, 0x76
     {
@@ -5659,6 +6240,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x76u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde616: mov r11d, ecx
     {
@@ -5709,6 +6292,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde63d: mov esi, eax
     {
@@ -5721,6 +6306,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde645: mov ecx, dword ptr [r12 + rcx*4 - 0x149cc306]
     {
@@ -5744,6 +6331,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde651: mov eax, dword ptr [rbp - 0x118]
     {
@@ -5774,6 +6363,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x75d9d19eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde66b: neg esi
     {
@@ -5810,6 +6401,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1d767467u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde683: lea ebx, [rdi + rdi]
     {
@@ -5822,6 +6415,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x75d9d19eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde68c: neg ebx
     {
@@ -5846,6 +6441,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde69a: mov ebx, edi
     {
@@ -5872,6 +6469,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x75d9d19eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde6a7: sub ebx, edi
     {
@@ -5903,6 +6502,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde6bb: mov r12, r13
     {
@@ -5924,6 +6525,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde6c9: sub esi, edi
     {
@@ -5943,6 +6546,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc9u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde6d8: mov edi, dword ptr [r10 + rdx*4 - 0x2639e47]
     {
@@ -5983,6 +6588,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde6f1: xor ecx, r9d
     {
@@ -5990,6 +6597,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde6f4: xor ecx, edi
     {
@@ -5997,6 +6606,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde6f6: add ebx, 0x3aece8cf
     {
@@ -6011,6 +6622,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde6fe: xor ecx, 0x47
     {
@@ -6018,6 +6631,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x47u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde701: mov edx, ecx
     {
@@ -6075,6 +6690,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xafu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde72f: mov ecx, dword ptr [r12 + rsi*4 - 0x7d7a6773]
     {
@@ -6091,6 +6708,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde73a: sub ecx, esi
     {
@@ -6110,6 +6729,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde744: mov esi, eax
     {
@@ -6140,6 +6761,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9111afceu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde75b: neg ebx
     {
@@ -6176,6 +6799,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x24446bf3u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde773: lea eax, [rbx + rbx]
     {
@@ -6188,6 +6813,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9111afceu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde77b: neg eax
     {
@@ -6212,6 +6839,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde788: mov ebx, dword ptr [r15 + rsi*4 - 0x149cc306]
     {
@@ -6228,6 +6857,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde796: sub ebx, esi
     {
@@ -6242,6 +6873,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde79b: mov esi, eax
     {
@@ -6268,6 +6901,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1111afceu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde7a7: sub esi, eax
     {
@@ -6287,6 +6922,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb3u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde7b6: mov r9, r8
     {
@@ -6327,6 +6964,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde7ce: xor ecx, eax
     {
@@ -6334,6 +6973,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde7d0: xor ecx, r10d
     {
@@ -6341,6 +6982,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde7d3: add esi, 0x4888d7e7
     {
@@ -6355,6 +6998,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde7db: xor ecx, 0xa
     {
@@ -6362,6 +7007,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xau64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde7de: mov r10d, ecx
     {
@@ -6407,6 +7054,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xau64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde7fa: mov rdi, qword ptr [rbp - 0x38]
     {
@@ -6433,6 +7082,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde80b: mov r14d, ecx
     {
@@ -6464,6 +7115,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8eu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde821: mov qword ptr [rbp - 0x90], rsi
     {
@@ -6482,6 +7135,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde82d: mov esi, dword ptr [rdi + rsi*4 - 0x3a606907]
     {
@@ -6524,6 +7179,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x87u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde84c: mov qword ptr [rbp - 0x158], rdx
     {
@@ -6542,6 +7199,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde858: mov esi, dword ptr [rdi + rdx*4 - 0x3a606907]
     {
@@ -6587,6 +7246,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde877: sub ecx, r11d
     {
@@ -6616,6 +7277,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4c86af2u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde88a: sub ecx, r14d
     {
@@ -6647,6 +7310,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb1u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde89e: mov edx, dword ptr [r12 + rax*4 - 0x7d7a6773]
     {
@@ -6663,6 +7328,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde8a9: sub edx, eax
     {
@@ -6677,6 +7344,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde8af: mov eax, dword ptr [r9 + r13*4 - 0x2639e47]
     {
@@ -6712,6 +7381,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde8c6: add ecx, 0x2643579
     {
@@ -6726,6 +7397,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde8ce: xor eax, ebx
     {
@@ -6733,6 +7406,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde8d0: mov edx, ebx
     {
@@ -6757,6 +7432,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1321abcu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde8dc: lea ebx, [rdi + rdi]
     {
@@ -6769,6 +7446,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4c86af2u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde8e5: neg ebx
     {
@@ -6793,6 +7472,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde8f2: mov ecx, edi
     {
@@ -6819,6 +7500,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4c86af2u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde8ff: sub ecx, edi
     {
@@ -6833,6 +7516,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x64u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde904: mov edi, dword ptr [r15 + rdx*4 - 0x149cc306]
     {
@@ -6849,6 +7534,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde912: sub edi, edx
     {
@@ -6863,6 +7550,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde916: add ecx, 0x2643579
     {
@@ -6877,6 +7566,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde91e: xor eax, 0x25
     {
@@ -6884,6 +7575,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x25u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde921: mov r13d, eax
     {
@@ -6934,6 +7627,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x18u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde948: mov ecx, edx
     {
@@ -6946,6 +7641,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde950: mov qword ptr [rbp - 0x58], r15
     {
@@ -6975,6 +7672,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde960: mov ebx, dword ptr [rbp - 0xb0]
     {
@@ -6999,6 +7698,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcau64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde971: or ebx, 2
     {
@@ -7006,6 +7707,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde974: mov r14, r8
     {
@@ -7039,6 +7742,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde986: sub edx, ecx
     {
@@ -7066,6 +7771,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7d877b8eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde995: neg ecx
     {
@@ -7102,6 +7809,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1f61dee3u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde9aa: lea edi, [rdx + rdx]
     {
@@ -7114,6 +7823,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7d877b8eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde9b3: neg edi
     {
@@ -7138,6 +7849,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde9c0: mov edi, edx
     {
@@ -7164,6 +7877,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7d877b8eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde9cd: sub edi, edx
     {
@@ -7190,6 +7905,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xeeu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde9dd: mov qword ptr [rbp - 0x48], r12
     {
@@ -7212,6 +7929,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde9ec: sub ebx, edx
     {
@@ -7231,6 +7950,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xde9fb: mov edx, dword ptr [r9 + rsi*4 - 0x2639e47]
     {
@@ -7266,6 +7987,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea11: xor eax, ecx
     {
@@ -7273,6 +7996,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea13: xor eax, ebx
     {
@@ -7280,6 +8005,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea15: add edi, 0x3ec3bdc7
     {
@@ -7294,6 +8021,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea1d: xor eax, 0x59
     {
@@ -7301,6 +8030,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x59u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea20: mov r8d, eax
     {
@@ -7351,6 +8082,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5fu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea47: mov edx, dword ptr [r15 + rax*4 - 0x149cc306]
     {
@@ -7367,6 +8100,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea54: sub edx, eax
     {
@@ -7381,6 +8116,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea58: mov rax, qword ptr [rbp - 0x90]
     {
@@ -7393,6 +8130,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea62: mov rcx, qword ptr [rbp - 0x190]
     {
@@ -7430,6 +8169,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf549e852u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea7d: neg eax
     {
@@ -7466,6 +8207,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3d527a14u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea91: lea edi, [rsi + rsi]
     {
@@ -7478,6 +8221,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf549e852u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdea9a: neg edi
     {
@@ -7519,6 +8264,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x67u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeab4: mov ebx, dword ptr [r12 + rdi*4 - 0x7d7a6773]
     {
@@ -7535,6 +8282,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeabf: sub ebx, edi
     {
@@ -7549,6 +8298,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeac3: mov edi, esi
     {
@@ -7575,6 +8326,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7549e852u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdead0: sub edi, esi
     {
@@ -7594,6 +8347,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x41u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeadc: mov r15, r9
     {
@@ -7634,6 +8389,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeaf5: xor edx, eax
     {
@@ -7641,6 +8398,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeaf7: xor edx, esi
     {
@@ -7648,6 +8407,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeaf9: add edi, 0x7aa4f429
     {
@@ -7662,6 +8423,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb01: xor edx, 0xbafa908f
     {
@@ -7669,6 +8432,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbafa908fu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb07: mov r12d, edx
     {
@@ -7715,6 +8480,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x51u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb27: mov qword ptr [rbp - 0xe8], r13
     {
@@ -7733,6 +8500,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb34: mov rdi, r14
     {
@@ -7772,6 +8541,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1du64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb4c: xor eax, 0xc
     {
@@ -7779,6 +8550,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb4f: lea ecx, [rax + rax]
     {
@@ -7805,6 +8578,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x74u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb5c: mov esi, dword ptr [r14 + r8*4 - 0x3a606907]
     {
@@ -7821,6 +8596,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb68: sub esi, r8d
     {
@@ -7847,6 +8624,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa0u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb72: mov r11d, esi
     {
@@ -7866,6 +8645,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbdu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb7a: mov ecx, eax
     {
@@ -7892,6 +8673,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb87: mov eax, r12d
     {
@@ -7904,6 +8687,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeb8d: mov r9d, dword ptr [r14 + r12*4 - 0x3a606907]
     {
@@ -7938,6 +8723,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdebac: mov rdi, r15
     {
@@ -7983,6 +8770,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdebce: mov eax, ecx
     {
@@ -7995,6 +8784,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdebd5: mov rbx, qword ptr [rbp - 0x58]
     {
@@ -8016,6 +8807,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdebe7: sub r13d, ecx
     {
@@ -8035,6 +8828,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xd8u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdebf7: mov eax, dword ptr [rdi + rcx*4 - 0x2639e47]
     {
@@ -8075,6 +8870,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdec11: mov dword ptr [rbp - 0x150], eax
     {
@@ -8098,6 +8895,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdec24: mov rax, qword ptr [rbp - 0x120]
     {
@@ -8135,6 +8934,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb03073c4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdec40: neg ecx
     {
@@ -8171,6 +8972,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2c0c1cf1u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdec55: lea r15d, [rbx + rbx]
     {
@@ -8183,6 +8986,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb03073c4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r15 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdec60: neg r15d
     {
@@ -8207,6 +9012,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdec6f: mov r15d, ebx
     {
@@ -8233,6 +9040,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x303073c4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdec7e: sub r15d, ebx
     {
@@ -8264,6 +9073,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2fu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdec90: mov rdi, qword ptr [rbp - 0x48]
     {
@@ -8285,6 +9096,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdec9e: sub eax, ebx
     {
@@ -8299,6 +9112,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeca3: xor r14d, r13d
     {
@@ -8306,6 +9121,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r13 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeca6: xor r14d, ecx
     {
@@ -8313,6 +9130,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeca9: mov rax, qword ptr [rbp - 0xe8]
     {
@@ -8325,6 +9144,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdecb3: sub edx, eax
     {
@@ -8359,6 +9180,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r15 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdecc9: mov dword ptr [rbp - 0xc8], r14d
     {
@@ -8377,6 +9200,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8aa63d00u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdecd8: neg eax
     {
@@ -8418,6 +9243,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdecf6: mov ecx, dword ptr [rdi + rax*4 - 0x7d7a6773]
     {
@@ -8434,6 +9261,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded00: sub ecx, eax
     {
@@ -8448,6 +9277,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xaau64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded09: mov rax, qword ptr [rbp - 0x40]
     {
@@ -8488,6 +9319,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded25: mov ebx, r14d
     {
@@ -8500,6 +9333,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x52982e1eu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded2e: xor edx, r13d
     {
@@ -8507,6 +9342,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r13 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded31: movzx eax, bh
     {
@@ -8519,6 +9356,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded36: mov dword ptr [rbp - 0x130], edx
     {
@@ -8537,6 +9376,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x84u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded44: mov r15, qword ptr [rbp - 0x58]
     {
@@ -8558,6 +9399,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded55: sub r10d, eax
     {
@@ -8591,6 +9434,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x18afee46u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded66: sub esi, eax
     {
@@ -8624,6 +9469,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x62bfb91u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded77: lea edx, [rax + rax]
     {
@@ -8636,6 +9483,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x18afee46u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded80: neg edx
     {
@@ -8660,6 +9509,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded8c: mov edx, eax
     {
@@ -8686,6 +9537,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x18afee46u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xded98: sub edx, eax
     {
@@ -8722,6 +9575,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeda8: mov rdi, qword ptr [rbp - 0x48]
     {
@@ -8743,6 +9598,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdedb7: sub r14d, ecx
     {
@@ -8757,6 +9614,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdedc1: mov ecx, dword ptr [r15 + r8*4 - 0x149cc306]
     {
@@ -8773,6 +9632,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdedd0: sub ecx, r8d
     {
@@ -8792,6 +9653,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeddb: xor r11d, 0xcf
     {
@@ -8799,6 +9662,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcfu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdede2: xor eax, 0xb
     {
@@ -8806,6 +9671,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdede5: and eax, r11d
     {
@@ -8813,6 +9680,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdede8: mov ecx, edi
     {
@@ -8825,6 +9694,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdedec: xor ecx, esi
     {
@@ -8832,6 +9703,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdedee: or r11d, 0x52982ec4
     {
@@ -8839,6 +9712,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x52982ec4u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdedf5: xor ecx, r11d
     {
@@ -8846,6 +9721,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdedf8: xor ecx, r14d
     {
@@ -8853,6 +9730,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r14 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdedfb: add edx, 0xc57f723
     {
@@ -8867,6 +9746,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee03: mov edi, ecx
     {
@@ -8891,6 +9772,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x22a98f40u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee0f: lea ecx, [rax + rax]
     {
@@ -8903,6 +9786,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8aa63d00u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee18: neg ecx
     {
@@ -8927,6 +9812,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r13 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee25: mov ecx, eax
     {
@@ -8953,6 +9840,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xaa63d00u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee31: sub ecx, eax
     {
@@ -8967,6 +9856,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee37: mov edx, dword ptr [rbp - 0xb0]
     {
@@ -8991,6 +9882,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee49: add ecx, 0x45531e80
     {
@@ -9005,6 +9898,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee51: mov esi, eax
     {
@@ -9032,6 +9927,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa999054u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee63: sub edx, r9d
     {
@@ -9071,6 +9968,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2a66415u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee7b: lea ecx, [rax + rax]
     {
@@ -9083,6 +9982,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa999054u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee84: neg ecx
     {
@@ -9107,6 +10008,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee90: mov r11d, eax
     {
@@ -9133,6 +10036,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa999054u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdee9e: sub r11d, eax
     {
@@ -9188,6 +10093,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x60u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeec3: xor edi, 0x84
     {
@@ -9195,6 +10102,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x84u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeec9: mov eax, esi
     {
@@ -9207,6 +10116,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3au64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeece: mov dword ptr [rbp - 0x150], eax
     {
@@ -9220,6 +10131,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeeda: mov edx, esi
     {
@@ -9240,6 +10153,8 @@ fn round_core(s: &mut PlanterCore) {
         let _v = alu_xor(32, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xffffffffffffff38u64);
         s.store(_addr, 4, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeeea: test bl, 4
     {
@@ -9352,6 +10267,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x81u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdef42: mov edi, edx
     {
@@ -9364,6 +10281,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdef4a: mov eax, dword ptr [r15 + rax*4 - 0x149cc306]
     {
@@ -9387,6 +10306,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdef56: mov rdx, qword ptr [rbp - 0x38]
     {
@@ -9408,6 +10329,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdef66: mov edx, edi
     {
@@ -9427,6 +10350,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdef6e: sub edi, ecx
     {
@@ -9454,6 +10379,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcf80db3eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdef7d: neg edx
     {
@@ -9490,6 +10417,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x33e036cfu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdef92: lea ebx, [rdi + rdi]
     {
@@ -9502,6 +10431,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcf80db3eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdef9b: neg ebx
     {
@@ -9526,6 +10457,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdefa8: mov ebx, edi
     {
@@ -9552,6 +10485,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4f80db3eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdefb5: sub ebx, edi
     {
@@ -9571,6 +10506,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc7u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdefc1: mov rcx, qword ptr [rbp - 0x48]
     {
@@ -9592,6 +10529,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdefcf: sub esi, edi
     {
@@ -9611,6 +10550,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xfbu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdefde: mov r12, qword ptr [rbp - 0x40]
     {
@@ -9651,6 +10592,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeff9: xor eax, esi
     {
@@ -9658,6 +10601,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeffb: xor eax, edx
     {
@@ -9665,6 +10610,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdeffd: add ebx, 0x67c06d9f
     {
@@ -9679,6 +10626,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf005: xor eax, 0xc0
     {
@@ -9686,6 +10635,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc0u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf00a: mov dword ptr [rbp - 0x118], eax
     {
@@ -9730,6 +10681,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdcu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf02e: mov eax, dword ptr [r15 + rdx*4 - 0x149cc306]
     {
@@ -9746,6 +10699,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf03c: sub eax, edx
     {
@@ -9760,6 +10715,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf040: add r14d, dword ptr [rbp - 0xc8]
     {
@@ -9779,6 +10736,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf04e: mov esi, dword ptr [rcx + rdx*4 - 0x7d7a6773]
     {
@@ -9800,6 +10759,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf05b: sub esi, edx
     {
@@ -9819,6 +10780,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x68u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf064: mov ebx, dword ptr [r12 + rdx*4 - 0x2639e47]
     {
@@ -9854,6 +10817,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf07a: xor eax, dword ptr [rbp - 0xb0]
     {
@@ -9861,6 +10826,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff50u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf080: xor eax, r11d
     {
@@ -9868,6 +10835,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf083: xor eax, edx
     {
@@ -9875,6 +10844,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf085: xor eax, 0x9d
     {
@@ -9882,6 +10853,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf08a: mov esi, eax
     {
@@ -9928,6 +10901,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb6u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf0af: mov qword ptr [rbp - 0x90], rcx
     {
@@ -9946,6 +10921,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf0bb: mov rdx, qword ptr [rbp - 0x38]
     {
@@ -9998,6 +10975,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1eu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf0e2: mov ecx, eax
     {
@@ -10010,6 +10989,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf0e7: mov ebx, dword ptr [rdx + rax*4 - 0x3a606907]
     {
@@ -10050,6 +11031,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xd5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf0fe: mov qword ptr [rbp - 0x1b8], rsi
     {
@@ -10068,6 +11051,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf10a: mov r9d, dword ptr [rdx + rsi*4 - 0x3a606907]
     {
@@ -10109,6 +11094,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb6u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf128: mov qword ptr [rbp - 0x158], r10
     {
@@ -10127,6 +11114,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf135: mov esi, dword ptr [rdx + r10*4 - 0x3a606907]
     {
@@ -10167,6 +11156,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf152: sub ebx, r14d
     {
@@ -10196,6 +11187,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x384913deu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf162: sub eax, ebx
     {
@@ -10222,6 +11215,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf16f: mov ebx, dword ptr [r8 + rcx*4 - 0x7d7a6773]
     {
@@ -10243,6 +11238,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf17d: sub ebx, ecx
     {
@@ -10264,6 +11261,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3fu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf188: mov ecx, dword ptr [r12 + r11*4 - 0x2639e47]
     {
@@ -10299,6 +11298,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1a0: xor ecx, ebx
     {
@@ -10306,6 +11307,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1a2: xor ecx, edi
     {
@@ -10313,6 +11316,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1a4: mov ebx, edi
     {
@@ -10325,6 +11330,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x29u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1a9: mov ebx, dword ptr [r15 + rbx*4 - 0x149cc306]
     {
@@ -10341,6 +11348,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1b7: sub ebx, edi
     {
@@ -10367,6 +11376,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe1244f7u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1c3: lea edx, [rdi + rdi]
     {
@@ -10379,6 +11390,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x384913deu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1cc: neg edx
     {
@@ -10403,6 +11416,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1d9: mov eax, edx
     {
@@ -10429,6 +11444,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x384913deu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1e6: sub eax, edx
     {
@@ -10443,6 +11460,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1ea: add eax, 0x1c2489ef
     {
@@ -10457,6 +11476,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1f1: xor ecx, 0x1c
     {
@@ -10464,6 +11485,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf1f4: mov eax, ecx
     {
@@ -10542,6 +11565,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf236: mov eax, ecx
     {
@@ -10554,6 +11579,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf23b: mov r8d, dword ptr [r15 + rax*4 - 0x149cc306]
     {
@@ -10570,6 +11597,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf249: sub r8d, ecx
     {
@@ -10589,6 +11618,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf256: mov rax, qword ptr [rbp - 0x200]
     {
@@ -10626,6 +11657,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x654c466cu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf272: neg ecx
     {
@@ -10662,6 +11695,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1953119bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf287: lea ebx, [rdx + rdx]
     {
@@ -10674,6 +11709,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x654c466cu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf290: neg ebx
     {
@@ -10698,6 +11735,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf29d: mov ebx, edx
     {
@@ -10724,6 +11763,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x654c466cu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf2aa: sub ebx, edx
     {
@@ -10755,6 +11796,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xfcu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf2be: mov eax, dword ptr [r14 + rdx*4 - 0x7d7a6773]
     {
@@ -10771,6 +11814,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf2c9: sub eax, edx
     {
@@ -10785,6 +11830,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf2ce: xor r13d, ecx
     {
@@ -10792,6 +11839,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf2d1: xor r13d, eax
     {
@@ -10799,6 +11848,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf2d4: add ebx, 0x32a62336
     {
@@ -10813,6 +11864,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf2dd: mov dword ptr [rbp - 0x90], r13d
     {
@@ -10831,6 +11884,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x52982e87u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf2ed: mov r8d, ecx
     {
@@ -10888,6 +11943,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x94u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf31b: mov ecx, dword ptr [r14 + rdx*4 - 0x7d7a6773]
     {
@@ -10904,6 +11961,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf326: sub ecx, edx
     {
@@ -10923,6 +11982,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf330: mov edx, ebx
     {
@@ -10935,6 +11996,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf335: mov edx, dword ptr [r15 + rdx*4 - 0x149cc306]
     {
@@ -10951,6 +12014,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf343: sub edx, ebx
     {
@@ -10970,6 +12035,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf34f: sub r9d, esi
     {
@@ -11004,6 +12071,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2896bf6u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf366: sub r9d, esi
     {
@@ -11037,6 +12106,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa25afdu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf37b: lea esi, [rbx + rbx]
     {
@@ -11049,6 +12120,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2896bf6u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf384: neg esi
     {
@@ -11073,6 +12146,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf392: mov ebx, esi
     {
@@ -11099,6 +12174,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2896bf6u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf39f: sub ebx, esi
     {
@@ -11118,6 +12195,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x78u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf3ab: mov esi, dword ptr [r12 + rdi*4 - 0x2639e47]
     {
@@ -11153,6 +12232,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf3c1: xor ecx, r9d
     {
@@ -11160,6 +12241,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf3c4: xor ecx, esi
     {
@@ -11167,6 +12250,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf3c6: add ebx, 0x144b5fb
     {
@@ -11181,6 +12266,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf3ce: xor ecx, 0x4d
     {
@@ -11188,6 +12275,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf3d1: mov dword ptr [rbp - 0x100], ecx
     {
@@ -11230,6 +12319,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x46u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf3f2: mov ecx, r8d
     {
@@ -11242,6 +12333,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf3f8: mov rdi, qword ptr [rbp - 0x38]
     {
@@ -11287,6 +12380,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc1u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf417: mov qword ptr [rbp - 0xb0], rax
     {
@@ -11305,6 +12400,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf423: mov edi, dword ptr [rdi + rax*4 - 0x3a606907]
     {
@@ -11350,6 +12447,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf447: mov r13d, dword ptr [r15 + rcx*4 - 0x149cc306]
     {
@@ -11371,6 +12470,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf457: sub r13d, edi
     {
@@ -11385,6 +12486,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf45d: mov rcx, qword ptr [rbp - 0x158]
     {
@@ -11397,6 +12500,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf467: mov rax, qword ptr [rbp - 0xf8]
     {
@@ -11429,6 +12534,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xd3u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf481: mov edi, dword ptr [r12 + r11*4 - 0x2639e47]
     {
@@ -11464,6 +12571,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf49b: mov r9d, esi
     {
@@ -11481,6 +12590,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x91af999eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf4a7: neg esi
     {
@@ -11517,6 +12628,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x246be667u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf4bf: lea ecx, [rdi + rdi]
     {
@@ -11529,6 +12642,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x91af999eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf4c8: neg ecx
     {
@@ -11553,6 +12668,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf4d6: mov edi, ecx
     {
@@ -11579,6 +12696,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x11af999eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf4e3: sub edi, ecx
     {
@@ -11610,6 +12729,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x24u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf4f4: mov esi, dword ptr [r14 + rcx*4 - 0x7d7a6773]
     {
@@ -11626,6 +12747,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf4ff: sub esi, ecx
     {
@@ -11645,6 +12768,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x40u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf50b: mov ecx, dword ptr [r12 + rax*4 - 0x2639e47]
     {
@@ -11680,6 +12805,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf522: xor r13d, ecx
     {
@@ -11687,6 +12814,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf525: xor r13d, r11d
     {
@@ -11694,6 +12823,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf528: add edi, 0x48d7cccf
     {
@@ -11708,6 +12839,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf531: or r8d, 2
     {
@@ -11715,6 +12848,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf535: sub ebx, r8d
     {
@@ -11742,6 +12877,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8c57aea0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf544: neg eax
     {
@@ -11766,6 +12903,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcau64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf555: mov ecx, r13d
     {
@@ -11785,6 +12924,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7ff980b0u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf561: mov edx, r13d
     {
@@ -11804,6 +12945,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1b1fcu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf56d: xor edx, 0xb09c
     {
@@ -11811,6 +12954,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb09cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf573: add edx, ecx
     {
@@ -11837,6 +12982,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc6u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf581: sub edx, ecx
     {
@@ -11863,6 +13010,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2315eba8u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf58d: lea esi, [rcx + rcx]
     {
@@ -11875,6 +13024,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8c57aea0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf596: neg esi
     {
@@ -11899,6 +13050,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf5a3: mov esi, ecx
     {
@@ -11925,6 +13078,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc57aea0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf5b0: sub esi, ecx
     {
@@ -11960,6 +13115,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf5c6: sub edx, ecx
     {
@@ -11974,6 +13131,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5fu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf5cc: mov ecx, dword ptr [r15 + r9*4 - 0x149cc306]
     {
@@ -11990,6 +13149,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf5db: sub ecx, r9d
     {
@@ -12004,6 +13165,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf5e1: xor r10d, eax
     {
@@ -12011,6 +13174,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf5e4: xor r10d, edx
     {
@@ -12018,6 +13183,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf5e7: add esi, 0x462bd750
     {
@@ -12032,6 +13199,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf5f0: xor r10d, 0x1e
     {
@@ -12039,6 +13208,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1eu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf5f4: mov ecx, r10d
     {
@@ -12107,6 +13278,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf629: mov rbx, r14
     {
@@ -12128,6 +13301,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf637: sub edx, eax
     {
@@ -12147,6 +13322,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf641: mov eax, ecx
     {
@@ -12159,6 +13336,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa8u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf648: mov r11, r15
     {
@@ -12180,6 +13359,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf659: sub r15d, ecx
     {
@@ -12199,6 +13380,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf666: mov rcx, qword ptr [rbp - 0x190]
     {
@@ -12236,6 +13419,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa5be93f4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf681: neg eax
     {
@@ -12272,6 +13457,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x296fa4fdu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf699: lea esi, [rcx + rcx]
     {
@@ -12284,6 +13471,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa5be93f4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf6a2: neg esi
     {
@@ -12308,6 +13497,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r14 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf6b0: mov esi, ecx
     {
@@ -12334,6 +13525,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x25be93f4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf6bd: sub esi, ecx
     {
@@ -12365,6 +13558,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x584efdu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf6cf: lea ecx, [rdi + rdi]
     {
@@ -12389,6 +13584,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc8u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf6de: add eax, edi
     {
@@ -12420,6 +13617,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xffffff43u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf6ef: add eax, 1
     {
@@ -12434,6 +13633,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf6f5: xor edi, eax
     {
@@ -12441,6 +13642,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf6f7: mov eax, dword ptr [rbp - 0x118]
     {
@@ -12465,6 +13668,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2eu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf706: mov r8d, dword ptr [rbx + rax*4 - 0x7d7a6773]
     {
@@ -12481,6 +13686,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf711: sub r8d, eax
     {
@@ -12512,6 +13719,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf0u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf727: or r9d, 2
     {
@@ -12519,6 +13728,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf72b: mov r12, qword ptr [rbp - 0x38]
     {
@@ -12552,6 +13763,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf73f: sub ebx, eax
     {
@@ -12574,6 +13787,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xd8u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf74b: add edi, 0x41
     {
@@ -12607,6 +13822,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf762: sub ecx, eax
     {
@@ -12626,6 +13843,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9dc8e61cu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf76c: neg eax
     {
@@ -12655,6 +13874,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf783: mov rax, qword ptr [rbp - 0x40]
     {
@@ -12695,6 +13916,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r14 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf79d: xor ebx, r8d
     {
@@ -12702,6 +13925,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf7a0: movzx edi, r10b
     {
@@ -12714,6 +13939,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf7a6: add esi, 0x52df49fa
     {
@@ -12728,6 +13955,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf7ae: xor ebx, ecx
     {
@@ -12735,6 +13964,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf7b0: mov ecx, r11d
     {
@@ -12754,6 +13985,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x27723987u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf7bb: lea esi, [rcx + rcx]
     {
@@ -12766,6 +13999,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9dc8e61cu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf7c4: neg esi
     {
@@ -12790,6 +14025,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf7d2: mov r8d, ecx
     {
@@ -12816,6 +14053,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1dc8e61cu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf7e1: sub r8d, ecx
     {
@@ -12847,6 +14086,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x58u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf7ef: or ecx, 2
     {
@@ -12854,6 +14095,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf7f2: mov esi, dword ptr [r12 + rdi*4 - 0x3a606907]
     {
@@ -12887,6 +14130,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf80b: imul rcx, r12, 0x7a44c6b
     {
@@ -12927,6 +14172,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf829: mov r14d, dword ptr [rax + rcx*4 - 0x2639e47]
     {
@@ -12962,6 +14209,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf841: sub esi, edi
     {
@@ -12989,6 +14238,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb230bd74u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf851: neg edi
     {
@@ -13013,6 +14264,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r15 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf85f: xor edx, r11d
     {
@@ -13020,6 +14273,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf862: xor edx, ecx
     {
@@ -13027,6 +14282,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf864: add r8d, 0x4ee4730e
     {
@@ -13041,6 +14298,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf86e: mov dword ptr [rbp - 0xb0], esi
     {
@@ -13066,6 +14325,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2c8c2f5du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf87d: lea ecx, [rax + rax]
     {
@@ -13078,6 +14339,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb230bd74u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf886: neg ecx
     {
@@ -13102,6 +14365,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf892: mov r10d, eax
     {
@@ -13128,6 +14393,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3230bd74u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf8a0: sub r10d, eax
     {
@@ -13142,6 +14409,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe9u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf8a9: lea eax, [rdx*4]
     {
@@ -13168,6 +14437,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5f0c2fu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf8bc: lea ecx, [rdx + rdx]
     {
@@ -13180,6 +14451,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19c3ae8u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf8c5: neg ecx
     {
@@ -13204,6 +14477,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xff000000u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf8d5: xor eax, 0x9000000
     {
@@ -13211,6 +14486,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9000000u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf8da: mov edx, ecx
     {
@@ -13223,6 +14500,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5bce1d74u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf8e2: or edx, eax
     {
@@ -13230,6 +14509,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf8e4: mov esi, edx
     {
@@ -13256,6 +14537,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc82bd90u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf8f1: sub esi, edx
     {
@@ -13289,6 +14572,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4246933u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf904: or esi, ecx
     {
@@ -13296,6 +14581,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf906: and eax, 0x3bdb96cc
     {
@@ -13303,6 +14590,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3bdb96ccu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf90b: or esi, eax
     {
@@ -13310,6 +14599,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf90d: mov eax, dword ptr [rbp - 0xc8]
     {
@@ -13322,6 +14613,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7fu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf916: mov edx, dword ptr [r9 + rax*4 - 0x149cc306]
     {
@@ -13338,6 +14631,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf923: sub edx, eax
     {
@@ -13364,6 +14659,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc8u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf934: movzx r8d, al
     {
@@ -13376,6 +14673,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf93f: mov ecx, r12d
     {
@@ -13388,6 +14687,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xfbu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf948: mov eax, r12d
     {
@@ -13400,6 +14701,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7bu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf94e: add r10d, 0x59185eba
     {
@@ -13414,6 +14717,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6415ec8u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf95b: lea r15d, [rsi + rsi]
     {
@@ -13426,6 +14731,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x55bc0e9cu64;
         let _v = alu_and(32, _a, _b);
         s.regs.r15 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf966: neg r15d
     {
@@ -13443,6 +14750,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xaau64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf977: xor edi, edi
     {
@@ -13450,6 +14759,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf979: test r12d, r12d
     {
@@ -13516,6 +14827,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf9a9: mov ebx, r14d
     {
@@ -13528,6 +14841,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf9af: mov r12, qword ptr [rbp - 0x38]
     {
@@ -13568,6 +14883,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xeeu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf9c8: mov qword ptr [rbp - 0x118], rdi
     {
@@ -13586,6 +14903,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdf9d4: mov edi, dword ptr [r12 + rdi*4 - 0x3a606907]
     {
@@ -13661,6 +14980,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff38u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa14: sub r11d, r13d
     {
@@ -13689,6 +15010,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa27: sub r13d, r8d
     {
@@ -13708,6 +15031,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa31: mov r11, qword ptr [rbp - 0x40]
     {
@@ -13748,6 +15073,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r13 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa4d: xor edx, edi
     {
@@ -13755,6 +15082,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa4f: xor edx, dword ptr [rbp - 0xb0]
     {
@@ -13762,6 +15091,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff50u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa55: xor edx, r10d
     {
@@ -13769,6 +15100,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa58: xor edx, 0x3e
     {
@@ -13776,6 +15109,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3eu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa5b: mov r8d, edx
     {
@@ -13816,6 +15151,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x93u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa77: mov ebx, edx
     {
@@ -13828,6 +15165,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa7c: mov rdi, qword ptr [rbp - 0x38]
     {
@@ -13867,6 +15206,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa96: sub r13d, edx
     {
@@ -13881,6 +15222,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfa9d: sub ecx, r14d
     {
@@ -13909,6 +15252,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfaa8: mov edx, ecx
     {
@@ -13921,6 +15266,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3f37fdbfu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfab0: and eax, 0x1206c19d
     {
@@ -13928,6 +15275,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1206c19du64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfab5: xor eax, edx
     {
@@ -13935,6 +15284,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfab7: add eax, eax
     {
@@ -13963,6 +15314,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8au64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfac8: mov eax, dword ptr [r11 + r9*4 - 0x2639e47]
     {
@@ -14003,6 +15356,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfae3: xor edx, esi
     {
@@ -14010,6 +15365,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfae5: mov eax, esi
     {
@@ -14022,6 +15379,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x32u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfaea: mov r12, qword ptr [rbp - 0x58]
     {
@@ -14043,6 +15402,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfafc: sub eax, esi
     {
@@ -14069,6 +15430,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x16989e11u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb08: lea ebx, [rsi + rsi]
     {
@@ -14081,6 +15444,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5a627844u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb11: neg ebx
     {
@@ -14105,6 +15470,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb1e: mov ecx, esi
     {
@@ -14131,6 +15498,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5a627844u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb2b: sub ecx, esi
     {
@@ -14157,6 +15526,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb38: mov edi, dword ptr [r15 + rsi*4 - 0x7d7a6773]
     {
@@ -14178,6 +15549,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb46: sub edi, esi
     {
@@ -14192,6 +15565,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb4a: xor edx, eax
     {
@@ -14199,6 +15574,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb4c: add ecx, 0x2d313c22
     {
@@ -14213,6 +15590,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb54: xor edx, 7
     {
@@ -14220,6 +15599,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb57: mov dword ptr [rbp - 0xf8], edx
     {
@@ -14277,6 +15658,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe8u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb84: mov eax, dword ptr [r15 + rdx*4 - 0x7d7a6773]
     {
@@ -14293,6 +15676,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb8f: sub eax, edx
     {
@@ -14307,6 +15692,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfb94: mov edx, r10d
     {
@@ -14324,6 +15711,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfba1: mov rdi, qword ptr [rbp - 0x190]
     {
@@ -14361,6 +15750,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6d8f1522u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfbbd: neg esi
     {
@@ -14397,6 +15788,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1b63c548u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfbd5: lea ebx, [rdi + rdi]
     {
@@ -14409,6 +15802,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6d8f1522u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfbde: neg ebx
     {
@@ -14433,6 +15828,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfbec: mov ebx, edi
     {
@@ -14459,6 +15856,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6d8f1522u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfbf9: sub ebx, edi
     {
@@ -14473,6 +15872,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x74u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfbfe: mov edi, dword ptr [r12 + rdx*4 - 0x149cc306]
     {
@@ -14489,6 +15890,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfc0c: sub edi, edx
     {
@@ -14508,6 +15911,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x22u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfc18: mov r10, r14
     {
@@ -14548,6 +15953,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfc34: xor eax, edi
     {
@@ -14555,6 +15962,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfc36: xor eax, r8d
     {
@@ -14562,6 +15971,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfc39: add ebx, 0x36c78a91
     {
@@ -14576,6 +15987,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfc41: xor eax, 0x35
     {
@@ -14583,6 +15996,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x35u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfc44: movzx esi, al
     {
@@ -14634,6 +16049,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x82u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfc73: mov eax, dword ptr [r14 + rsi*4 - 0x2639e47]
     {
@@ -14674,6 +16091,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfc8e: mov esi, edi
     {
@@ -14686,6 +16105,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2fu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfc93: mov r8d, dword ptr [r12 + rsi*4 - 0x149cc306]
     {
@@ -14707,6 +16128,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfca4: sub r8d, edi
     {
@@ -14739,6 +16162,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9c9ad7acu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfcbd: neg edi
     {
@@ -14775,6 +16200,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2726b5ebu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfcd3: lea edx, [rbx + rbx]
     {
@@ -14787,6 +16214,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9c9ad7acu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfcdc: neg edx
     {
@@ -14811,6 +16240,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfce9: mov ebx, edx
     {
@@ -14837,6 +16268,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1c9ad7acu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfcf6: sub ebx, edx
     {
@@ -14868,6 +16301,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd07: mov r9, r11
     {
@@ -14889,6 +16324,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd15: sub esi, edx
     {
@@ -14903,6 +16340,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd1a: xor eax, edi
     {
@@ -14910,6 +16349,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd1c: xor eax, esi
     {
@@ -14917,6 +16358,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd1e: add ebx, 0x4e4d6bd6
     {
@@ -14931,6 +16374,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd26: xor eax, 0x6e
     {
@@ -14938,6 +16383,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6eu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd29: mov dword ptr [rbp - 0x130], eax
     {
@@ -14988,6 +16435,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x82u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd52: mov edx, edi
     {
@@ -15000,6 +16449,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd5a: mov eax, dword ptr [r14 + rax*4 - 0x149cc306]
     {
@@ -15028,6 +16479,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd69: mov ebx, dword ptr [rbp - 0xf0]
     {
@@ -15052,6 +16505,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe2u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd7a: mov r13, qword ptr [rbp - 0x38]
     {
@@ -15073,6 +16528,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd89: mov r8d, edi
     {
@@ -15092,6 +16549,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfd92: sub edi, ebx
     {
@@ -15119,6 +16578,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9dedef14u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfda2: neg edx
     {
@@ -15155,6 +16616,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x277b7bc5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfdba: lea ebx, [rdi + rdi]
     {
@@ -15167,6 +16630,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9dedef14u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfdc3: neg ebx
     {
@@ -15191,6 +16656,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfdd1: mov ebx, edi
     {
@@ -15217,6 +16684,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1dedef14u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfdde: sub ebx, edi
     {
@@ -15248,6 +16717,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc7u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfdf2: mov edx, dword ptr [r9 + rdi*4 - 0x7d7a6773]
     {
@@ -15269,6 +16740,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe00: sub edx, edi
     {
@@ -15288,6 +16761,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe0c: mov r9d, dword ptr [r10 + rdi*4 - 0x2639e47]
     {
@@ -15323,6 +16798,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe23: xor eax, edi
     {
@@ -15330,6 +16807,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe25: xor eax, r8d
     {
@@ -15337,6 +16816,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe28: add ebx, 0x4ef6f78a
     {
@@ -15351,6 +16832,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe30: xor eax, 0xc3
     {
@@ -15358,6 +16841,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc3u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe35: mov r9d, eax
     {
@@ -15399,6 +16884,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe53: mov eax, ecx
     {
@@ -15411,6 +16898,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe58: mov r8d, dword ptr [r13 + rcx*4 - 0x3a606907]
     {
@@ -15446,6 +16935,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdfu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe70: mov eax, r9d
     {
@@ -15458,6 +16949,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe76: mov r14d, dword ptr [r13 + r9*4 - 0x3a606907]
     {
@@ -15492,6 +16985,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfe8c: sub r8d, ecx
     {
@@ -15531,6 +17026,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb3u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfea6: mov edi, dword ptr [rsi + rcx*4 - 0x7d7a6773]
     {
@@ -15547,6 +17044,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfeb0: sub edi, ecx
     {
@@ -15561,6 +17060,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r12 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfeb5: mov ecx, r12d
     {
@@ -15585,6 +17086,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf8u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfec5: or r15d, 2
     {
@@ -15592,6 +17095,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r15 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfec9: mov esi, dword ptr [r13 + rdx*4 - 0x3a606907]
     {
@@ -15620,6 +17125,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfed9: sub esi, edx
     {
@@ -15647,6 +17154,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcbd2ab42u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfee7: neg eax
     {
@@ -15683,6 +17192,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x32f4aad0u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfefb: lea esi, [rdx + rdx]
     {
@@ -15695,6 +17206,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xcbd2ab42u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff04: neg esi
     {
@@ -15719,6 +17232,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff11: mov esi, edx
     {
@@ -15745,6 +17260,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4bd2ab42u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff1e: sub esi, edx
     {
@@ -15759,6 +17276,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x54u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff23: mov edx, dword ptr [r11 + rcx*4 - 0x149cc306]
     {
@@ -15775,6 +17294,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff31: sub edx, ecx
     {
@@ -15789,6 +17310,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x45u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff36: mov ecx, dword ptr [r10 + rbx*4 - 0x2639e47]
     {
@@ -15829,6 +17352,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff4f: xor edi, edx
     {
@@ -15836,6 +17361,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff51: xor edi, ecx
     {
@@ -15843,6 +17370,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff53: add esi, 0x65e955a1
     {
@@ -15857,6 +17386,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff5b: xor edi, 0x15
     {
@@ -15864,6 +17395,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x15u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff5e: mov ecx, edi
     {
@@ -15915,6 +17448,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x60da7fd0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdff88: neg eax
     {
@@ -15944,6 +17479,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa0u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdffa0: mov ecx, dword ptr [r10 + rdx*4 - 0x2639e47]
     {
@@ -15979,6 +17516,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdffb6: mov esi, dword ptr [rbp - 0xf0]
     {
@@ -15991,6 +17530,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdffbe: mov edx, esi
     {
@@ -16003,6 +17544,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xfu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdffc3: mov rdi, r11
     {
@@ -16024,6 +17567,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdffd4: sub edx, esi
     {
@@ -16050,6 +17595,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x18369ff4u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdffe0: lea ebx, [rsi + rsi]
     {
@@ -16062,6 +17609,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x60da7fd0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdffe9: neg ebx
     {
@@ -16086,6 +17635,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xdfff6: mov eax, esi
     {
@@ -16112,6 +17663,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x60da7fd0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0003: sub eax, esi
     {
@@ -16143,6 +17696,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdcu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0018: mov r11, qword ptr [rbp - 0x48]
     {
@@ -16164,6 +17719,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0027: sub ebx, esi
     {
@@ -16178,6 +17735,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe002b: xor ecx, edx
     {
@@ -16185,6 +17744,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe002d: add eax, 0x306d3fe8
     {
@@ -16199,6 +17760,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0034: xor ecx, 0x4e
     {
@@ -16206,6 +17769,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4eu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0037: mov dword ptr [rbp - 0xf0], ecx
     {
@@ -16278,6 +17843,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe006b: mov ebx, ecx
     {
@@ -16290,6 +17857,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0070: mov r8d, dword ptr [rdi + rbx*4 - 0x149cc306]
     {
@@ -16311,6 +17880,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0081: sub r8d, ecx
     {
@@ -16325,6 +17896,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0088: sub r14d, r9d
     {
@@ -16357,6 +17930,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x54541ae4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe00a0: neg ecx
     {
@@ -16393,6 +17968,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x151506b9u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe00b8: lea ebx, [rdi + rdi]
     {
@@ -16405,6 +17982,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x54541ae4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe00c1: neg ebx
     {
@@ -16429,6 +18008,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb9u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe00d2: mov ebx, dword ptr [rbp - 0x138]
     {
@@ -16448,6 +18029,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x188u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe00e1: xor ebx, 0x100
     {
@@ -16455,6 +18038,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x100u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe00e7: sub edx, ebx
     {
@@ -16469,6 +18054,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r14 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe00ec: mov ebx, edi
     {
@@ -16495,6 +18082,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x54541ae4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe00f9: sub ebx, edi
     {
@@ -16521,6 +18110,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x33u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0106: lea edi, [rdi + rdi]
     {
@@ -16547,6 +18138,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5au64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0114: mov edi, dword ptr [r11 + rsi*4 - 0x7d7a6773]
     {
@@ -16563,6 +18156,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe011f: sub edi, esi
     {
@@ -16582,6 +18177,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xe0u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe012e: mov r9d, dword ptr [r10 + rcx*4 - 0x2639e47]
     {
@@ -16617,6 +18214,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0147: xor eax, edi
     {
@@ -16624,6 +18223,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0149: add edx, 0xd2a8c33
     {
@@ -16638,6 +18239,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0151: xor eax, r9d
     {
@@ -16645,6 +18248,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0154: xor eax, r14d
     {
@@ -16652,6 +18257,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r14 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0157: add ebx, 0x2a2a0d72
     {
@@ -16666,6 +18273,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe015f: xor eax, 0xd2a8cf0
     {
@@ -16673,6 +18282,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xd2a8cf0u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0164: mov edx, eax
     {
@@ -16712,6 +18323,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x84u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0186: mov eax, dword ptr [r10 + rcx*4 - 0x2639e47]
     {
@@ -16752,6 +18365,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe01a1: mov r8d, ecx
     {
@@ -16781,6 +18396,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa2u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe01b8: mov r10, qword ptr [rbp - 0x38]
     {
@@ -16802,6 +18419,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe01c7: mov ebx, ecx
     {
@@ -16821,6 +18440,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe01cf: sub ecx, r9d
     {
@@ -16850,6 +18471,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2f4aa7f6u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe01df: sub ecx, ebx
     {
@@ -16883,6 +18506,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbd2a9fdu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe01f1: lea ebx, [rsi + rsi]
     {
@@ -16895,6 +18520,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2f4aa7f6u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe01fa: neg ebx
     {
@@ -16919,6 +18546,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0209: mov r9d, dword ptr [r13 + r8*4 - 0x149cc306]
     {
@@ -16935,6 +18564,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0218: sub r9d, r8d
     {
@@ -16949,6 +18580,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe021d: mov ebx, esi
     {
@@ -16975,6 +18608,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2f4aa7f6u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe022a: sub ebx, esi
     {
@@ -17006,6 +18641,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe023c: mov r8d, dword ptr [r11 + rsi*4 - 0x7d7a6773]
     {
@@ -17022,6 +18659,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0247: sub r8d, esi
     {
@@ -17036,6 +18675,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe024d: xor eax, ecx
     {
@@ -17043,6 +18684,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe024f: xor eax, r8d
     {
@@ -17050,6 +18693,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0252: add ebx, 0x17a553fb
     {
@@ -17064,6 +18709,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe025a: xor eax, 0x3a
     {
@@ -17071,6 +18718,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3au64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe025d: mov r9d, eax
     {
@@ -17117,6 +18766,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x4eu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe027c: mov eax, edx
     {
@@ -17129,6 +18780,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0281: mov rcx, r10
     {
@@ -17175,6 +18828,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x46u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe029f: mov eax, r8d
     {
@@ -17187,6 +18842,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe02a5: mov r10d, dword ptr [r10 + r8*4 - 0x3a606907]
     {
@@ -17233,6 +18890,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6au64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe02c2: mov esi, dword ptr [rcx + rax*4 - 0x3a606907]
     {
@@ -17249,6 +18908,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe02cc: mov ebx, esi
     {
@@ -17268,6 +18929,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r15 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe02d4: sub esi, r15d
     {
@@ -17296,6 +18959,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe02df: mov eax, esi
     {
@@ -17308,6 +18973,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3aefb97fu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe02e6: and ebx, 0x18201150
     {
@@ -17315,6 +18982,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x18201150u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe02ec: xor ebx, eax
     {
@@ -17322,6 +18991,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe02ee: add ebx, ebx
     {
@@ -17355,6 +19026,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xafu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe02ff: mov ebx, dword ptr [r11 + rax*4 - 0x7d7a6773]
     {
@@ -17376,6 +19049,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe030d: sub ebx, eax
     {
@@ -17395,6 +19070,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe031c: mov eax, dword ptr [r12 + rcx*4 - 0x2639e47]
     {
@@ -17435,6 +19112,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0334: add esi, 0x22cfa82f
     {
@@ -17449,6 +19128,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe033c: xor eax, edi
     {
@@ -17456,6 +19137,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe033e: mov ebx, edi
     {
@@ -17468,6 +19151,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0346: mov r11, qword ptr [rbp - 0x58]
     {
@@ -17489,6 +19174,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0358: sub ebx, edi
     {
@@ -17515,6 +19202,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1167d417u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0364: lea ecx, [rdi + rdi]
     {
@@ -17527,6 +19216,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x459f505eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe036d: neg ecx
     {
@@ -17551,6 +19242,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe037a: mov esi, ecx
     {
@@ -17577,6 +19270,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x459f505eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0387: sub esi, ecx
     {
@@ -17591,6 +19286,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe038b: add esi, 0x22cfa82f
     {
@@ -17605,6 +19302,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0393: xor eax, 0x80849ef5
     {
@@ -17612,6 +19311,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x80849ef5u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0398: mov ecx, eax
     {
@@ -17658,6 +19359,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe03bd: sub r13d, edx
     {
@@ -17695,6 +19398,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x49u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe03d6: mov rbx, r11
     {
@@ -17716,6 +19421,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe03e7: sub eax, ecx
     {
@@ -17730,6 +19437,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe03eb: lea ecx, [r13 + r13]
     {
@@ -17742,6 +19451,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7a53f926u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe03f6: neg ecx
     {
@@ -17778,6 +19489,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1e94fe49u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe040c: lea esi, [rdx + rdx]
     {
@@ -17790,6 +19503,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7a53f926u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0415: neg esi
     {
@@ -17814,6 +19529,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0422: mov esi, edx
     {
@@ -17840,6 +19557,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7a53f926u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe042f: sub esi, edx
     {
@@ -17871,6 +19590,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0443: mov edi, dword ptr [r15 + rdx*4 - 0x7d7a6773]
     {
@@ -17887,6 +19608,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe044e: sub edi, edx
     {
@@ -17906,6 +19629,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x79u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe045a: mov r13, r12
     {
@@ -17946,6 +19671,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0474: xor eax, edx
     {
@@ -17953,6 +19680,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0476: xor eax, ecx
     {
@@ -17960,6 +19689,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0478: add esi, 0x3d29fc93
     {
@@ -17974,6 +19705,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0480: xor eax, 8
     {
@@ -17981,6 +19714,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0483: mov r14, qword ptr [rbp - 0x50]
     {
@@ -18053,6 +19788,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe04be: mov ecx, eax
     {
@@ -18099,6 +19836,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x96u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe04dd: mov ecx, edx
     {
@@ -18111,6 +19850,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe04e5: mov eax, dword ptr [r11 + rax*4 - 0x149cc306]
     {
@@ -18134,6 +19875,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe04f1: mov ebx, dword ptr [rbp - 0x90]
     {
@@ -18158,6 +19901,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x48u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe04ff: mov rdx, qword ptr [rbp - 0x38]
     {
@@ -18179,6 +19924,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe050d: mov r11d, edx
     {
@@ -18198,6 +19945,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0516: sub edx, ebx
     {
@@ -18212,6 +19961,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe051c: sub r10d, r8d
     {
@@ -18246,6 +19997,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x27d51eb4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0533: sub r10d, ecx
     {
@@ -18279,6 +20032,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9f547adu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0548: lea ebx, [rcx + rcx]
     {
@@ -18291,6 +20046,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x27d51eb4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0551: neg ebx
     {
@@ -18315,6 +20072,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe055f: mov ebx, ecx
     {
@@ -18341,6 +20100,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x27d51eb4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe056c: sub ebx, ecx
     {
@@ -18372,6 +20133,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xb1u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0580: mov r8d, dword ptr [r15 + rcx*4 - 0x7d7a6773]
     {
@@ -18388,6 +20151,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe058b: sub r8d, ecx
     {
@@ -18407,6 +20172,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x98u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe059b: mov r12d, dword ptr [r12 + rcx*4 - 0x2639e47]
     {
@@ -18442,6 +20209,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe05b2: xor eax, r10d
     {
@@ -18449,6 +20218,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe05b5: xor eax, r8d
     {
@@ -18456,6 +20227,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe05b8: add ebx, 0x13ea8f5a
     {
@@ -18470,6 +20243,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe05c0: shld edx, r11d, 0x1d
     {
@@ -18485,6 +20260,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xa3u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe05ca: mov r8d, eax
     {
@@ -18525,6 +20302,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3e5ca4d0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe05e4: sub edx, r11d
     {
@@ -18558,6 +20337,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf972934u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe05f6: lea ebx, [rax + rax]
     {
@@ -18570,6 +20351,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3e5ca4d0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe05ff: neg ebx
     {
@@ -18604,6 +20387,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x8du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0619: mov rdi, qword ptr [rbp - 0x58]
     {
@@ -18625,6 +20410,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0627: mov eax, r10d
     {
@@ -18637,6 +20424,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe062d: or eax, 0xbf
     {
@@ -18644,6 +20433,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0632: sub r11d, eax
     {
@@ -18658,6 +20449,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0638: lea eax, [r14 - 0x2e3]
     {
@@ -18702,6 +20495,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x66u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0657: mov esi, ecx
     {
@@ -18749,6 +20544,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0672: mov eax, dword ptr [r15 + rcx*4 - 0x7d7a6773]
     {
@@ -18765,6 +20562,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x19u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe067d: sub eax, ecx
     {
@@ -18779,6 +20578,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x52982ec4u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0684: lea ecx, [rax + rax]
     {
@@ -18791,6 +20592,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3e5ca4d0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe068d: neg ecx
     {
@@ -18820,6 +20623,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xfdu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe06a6: mov rcx, qword ptr [rbp - 0x40]
     {
@@ -18860,6 +20665,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe06c0: xor edx, r9d
     {
@@ -18867,6 +20674,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe06c3: shr ebx, 2
     {
@@ -18881,6 +20690,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe06c8: xor edx, ecx
     {
@@ -18888,6 +20699,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe06ca: mov rax, qword ptr [rbp - 0x140]
     {
@@ -18900,6 +20713,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x17u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe06d4: mov ecx, eax
     {
@@ -18936,6 +20751,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xffffff33u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe06e9: movzx ebx, dh
     {
@@ -18948,6 +20765,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x47u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe06ef: mov ecx, ebx
     {
@@ -18990,6 +20809,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xccu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe070a: mov r9d, eax
     {
@@ -19037,6 +20858,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xd2u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe072b: mov r10d, edi
     {
@@ -19079,6 +20902,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0746: mov r15d, r8d
     {
@@ -19121,6 +20946,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x69u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0761: mov rax, qword ptr [rbp - 0x50]
     {
@@ -19162,6 +20989,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9au64;
         let _v = alu_or(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0788: sub r13d, r8d
     {
@@ -19181,6 +21010,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xccu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0794: lea ebx, [rax - 0x367]
     {
@@ -19217,6 +21048,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdau64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe07b6: sub ebx, edi
     {
@@ -19248,6 +21081,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xc3u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe07ca: mov eax, dword ptr [r11 + rdi*4 - 0x36bb61ae]
     {
@@ -19264,6 +21099,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe07d8: sub eax, edi
     {
@@ -19278,6 +21115,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r14 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe07dd: xor ebx, r9d
     {
@@ -19285,6 +21124,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe07e0: imul edi, r13d, 0xf58e28b5
     {
@@ -19299,6 +21140,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe07e9: imul edi, r13d, 0x58e28b50
     {
@@ -19313,6 +21156,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7b3e4610u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe07f6: xor ebx, edi
     {
@@ -19320,6 +21165,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe07f8: xor ebx, r12d
     {
@@ -19327,6 +21174,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r12 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe07fb: shr edx, 0x10
     {
@@ -19346,6 +21195,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x6fu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0804: mov edi, dword ptr [r11 + rdx*4 - 0x36bb61ae]
     {
@@ -19362,6 +21213,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0812: sub edi, edx
     {
@@ -19376,6 +21229,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0817: imul edx, eax, 0xf58e28b5
     {
@@ -19390,6 +21245,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe081f: imul eax, eax, 0x58e28b50
     {
@@ -19404,6 +21261,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7b3e4610u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe082a: xor esi, eax
     {
@@ -19411,6 +21270,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe082c: mov rax, qword ptr [rbp - 0x128]
     {
@@ -19423,6 +21284,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0835: xor eax, 0x56
     {
@@ -19430,6 +21293,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x56u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0838: mov r9d, dword ptr [r8 + rax*4 - 0x4c47623]
     {
@@ -19446,6 +21311,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdau64;
         let _v = alu_or(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0845: sub r9d, eax
     {
@@ -19460,6 +21327,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe084b: imul eax, edi, 0xf58e28b5
     {
@@ -19479,6 +21348,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0856: mov esi, edx
     {
@@ -19491,6 +21362,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xd7u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe085e: mov edx, dword ptr [r8 + rsi*4 - 0x4c47623]
     {
@@ -19507,6 +21380,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdau64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe086c: sub edx, esi
     {
@@ -19538,6 +21413,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5au64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe087e: mov r10d, dword ptr [r11 + rsi*4 - 0x36bb61ae]
     {
@@ -19554,6 +21431,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9au64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe088c: sub r10d, esi
     {
@@ -19575,6 +21454,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7b3e4610u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe089b: xor eax, esi
     {
@@ -19582,6 +21463,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe089d: xor eax, dword ptr [rbp - 0x40]
     {
@@ -19589,6 +21472,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffffc0u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe08a0: xor eax, edx
     {
@@ -19596,6 +21481,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe08a2: xor eax, dword ptr [rbp - 0x150]
     {
@@ -19603,6 +21490,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xfffffffffffffeb0u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe08a8: xor ebx, 0x86
     {
@@ -19610,6 +21499,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x86u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe08ae: lea edx, [rbx + rbx]
     {
@@ -19622,6 +21513,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xd96e110u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe08b7: neg edx
     {
@@ -19646,6 +21539,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xfffffffffffffe58u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe08c8: mov rdi, qword ptr [rbp - 0x98]
     {
@@ -19670,6 +21565,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xffddf4deu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe08da: shr edi, 1
     {
@@ -19684,6 +21581,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7fbbe9bcu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe08e2: lea r11d, [rsi + rdi]
     {
@@ -19708,6 +21607,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe08f5: mov edi, esi
     {
@@ -19720,6 +21621,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xeeu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe08fd: mov ebx, dword ptr [r8 + rdi*4 - 0x4c47623]
     {
@@ -19736,6 +21639,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2caa1bfau64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe090b: mov r12, qword ptr [rbp - 0x30]
     {
@@ -19755,6 +21660,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xdau64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe091d: sub ebx, edi
     {
@@ -19769,6 +21676,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0921: xor ecx, r15d
     {
@@ -19776,6 +21685,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.r15 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0924: imul edx, r10d, 0xf58e28b5
     {
@@ -19790,6 +21701,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe092d: imul edx, r10d, 0x58e28b50
     {
@@ -19804,6 +21717,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x7b3e4610u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe093a: xor ecx, edx
     {
@@ -19811,6 +21726,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe093c: xor ecx, 0xea4bc801
     {
@@ -19818,6 +21735,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xea4bc801u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0942: lea edx, [rcx + rcx]
     {
@@ -19830,6 +21749,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9c7a4d0eu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe094b: neg edx
     {
@@ -19854,6 +21775,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1cu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe095a: xor eax, 0x9d
     {
@@ -19861,6 +21784,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x9du64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe095f: lea r14d, [rax + rax]
     {
@@ -19873,6 +21798,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xf29825c0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe096a: neg r14d
     {
@@ -19890,6 +21817,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x1u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0974: lea ebx, [r9 + r9]
     {
@@ -19902,6 +21831,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0xeccc2862u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe097e: neg ebx
     {
@@ -19929,6 +21860,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0994: xor esi, esi
     {
@@ -19936,6 +21869,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0996: cmp r8d, 0xc26b2771
     {
@@ -19960,6 +21895,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xfffffffffffffef8u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe09ab: xor ecx, 0x5fb29192
     {
@@ -19967,6 +21904,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x5fb29192u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe09b1: mov edx, r11d
     {
@@ -19979,6 +21918,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x3u64;
         let _v = alu_or(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe09b7: mov dword ptr [r12 + rdx*4 + 0x18d0], ecx
     {
@@ -20005,6 +21946,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xfffffffffffffef0u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe09cf: xor ecx, 0x2dd65c25
     {
@@ -20012,6 +21955,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2dd65c25u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe09d5: mov dword ptr [r12 + r10*4 + 0x18d0], ecx
     {
@@ -20038,6 +21983,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff28u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe09ec: or r11d, 2
     {
@@ -20045,6 +21992,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe09f0: xor eax, 0x38550afb
     {
@@ -20052,6 +22001,8 @@ fn round_core(s: &mut PlanterCore) {
         let _b = 0x38550afbu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe09f5: mov dword ptr [r12 + r11*4 + 0x18d0], eax
     {
@@ -20207,6 +22158,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x15u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0b1d: mov al, byte ptr [r8 + rcx - 0x25ac125a]
     {
@@ -20239,6 +22192,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0b30: sub al, cl
     {
@@ -20291,6 +22246,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7du64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rbx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0b5b: mov cl, byte ptr [rdi + rbx - 0x358af5be]
     {
@@ -20311,6 +22268,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0b68: sub cl, bl
     {
@@ -20365,6 +22324,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x68u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0b8f: mov cl, byte ptr [r8 + rcx - 0x25ac125a]
     {
@@ -20397,6 +22358,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0ba4: sub cl, al
     {
@@ -20462,6 +22425,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x5eu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0bd9: mov al, byte ptr [r8 + rax - 0x25ac125a]
     {
@@ -20488,6 +22453,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0bec: mov byte ptr [rbp - 0x140], al
     {
@@ -20648,6 +22615,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xc1u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0c76: mov al, byte ptr [r8 + rdx - 0x25ac125a]
     {
@@ -20674,6 +22643,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0c89: mov byte ptr [rbp - 0x2f0], al
     {
@@ -20710,6 +22681,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xbau64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0ca7: mov sil, byte ptr [rdi + rax - 0x358af5be]
     {
@@ -20725,6 +22698,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0cb1: sub sil, al
     {
@@ -20811,6 +22786,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x27u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0cf5: mov bl, byte ptr [r15 + rax - 0x358af5be]
     {
@@ -20826,6 +22803,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0cff: sub bl, al
     {
@@ -20878,6 +22857,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x63u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0d26: mov rbx, r15
     {
@@ -20904,6 +22885,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0d3a: sub dl, al
     {
@@ -20969,6 +22952,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x4du64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0d6f: mov r9b, byte ptr [r8 + rax - 0x25ac125a]
     {
@@ -20995,6 +22980,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0d81: mov byte ptr [rbp - 0x540], r9b
     {
@@ -21026,6 +23013,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xa0u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0d9c: mov al, byte ptr [rbx + rcx - 0x358af5be]
     {
@@ -21041,6 +23030,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0da6: sub al, cl
     {
@@ -21093,6 +23084,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xcau64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0dd2: mov cl, byte ptr [rbx + rax - 0x358af5be]
     {
@@ -21108,6 +23101,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0ddb: sub cl, al
     {
@@ -21190,6 +23185,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x80u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0e22: mov ecx, r11d
     {
@@ -21202,6 +23199,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0e28: mov qword ptr [rbp - 0x700], r8
     {
@@ -21235,6 +23234,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.r11 = (s.regs.r11 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0e3f: sub bl, r11b
     {
@@ -21256,6 +23257,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0e46: mov byte ptr [rbp - 0x288], bl
     {
@@ -21276,6 +23279,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x29u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r10 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0e54: mov eax, r10d
     {
@@ -21288,6 +23293,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0e59: mov r13b, byte ptr [r8 + r10 - 0x25ac125a]
     {
@@ -21334,6 +23341,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x11u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r12 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0e7e: shr rdi, 0x10
     {
@@ -21359,6 +23368,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x3du64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0e91: mov qword ptr [rbp - 0x130], rax
     {
@@ -21396,6 +23407,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xe5u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rbx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0eae: mov qword ptr [rbp - 0x190], rbx
     {
@@ -21452,6 +23465,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x91u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0ee5: mov qword ptr [rbp - 0x150], rax
     {
@@ -21476,6 +23491,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x1du64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r14 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0efb: mov rcx, qword ptr [rbp - 0x38]
     {
@@ -21523,6 +23540,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x25u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r8 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0f20: mov r15d, dword ptr [r15 + 0x19c0]
     {
@@ -21540,6 +23559,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xb1u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0f32: mov rdx, qword ptr [rbp - 0x2a8]
     {
@@ -21552,6 +23573,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xc7u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0f40: mov qword ptr [rbp - 0x2a8], rdx
     {
@@ -21576,6 +23599,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x39u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r11 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0f53: mov rcx, qword ptr [rbp - 0xb0]
     {
@@ -21588,6 +23613,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xe2u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0f61: mov qword ptr [rbp - 0xb0], rcx
     {
@@ -21606,6 +23633,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x6du64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0f73: xor qword ptr [rbp - 0x50], 0x84
     {
@@ -21614,6 +23643,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(64, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xffffffffffffffb0u64);
         s.store(_addr, 8, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe0f7b: mov eax, r12d
     {
@@ -21886,6 +23917,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x5fu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r11 = (s.regs.r11 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe103f: add al, al
     {
@@ -21900,6 +23933,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xbeu64;
         let _v = alu_and(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1043: add al, r11b
     {
@@ -21914,6 +23949,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.r10 = (s.regs.r10 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe104a: mov cl, byte ptr [rbp - 0x128]
     {
@@ -21940,6 +23977,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.r13 & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1059: mov byte ptr [rbp - 0x128], cl
     {
@@ -21958,6 +23997,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1065: mov bl, byte ptr [rbp - 0x78]
     {
@@ -21985,6 +24026,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xfffffffffffffdb0u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1072: mov rdx, qword ptr [rbp - 0x318]
     {
@@ -22009,6 +24052,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xacu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1087: mov r8d, edx
     {
@@ -22021,6 +24066,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.r8 = (s.regs.r8 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe108e: mov r11, qword ptr [rbp - 0x700]
     {
@@ -22053,6 +24100,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe10a5: sub cl, dl
     {
@@ -22074,6 +24123,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe10ad: mov byte ptr [rbp - 0x4a8], cl
     {
@@ -22104,6 +24155,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xau64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe10c5: mov r8d, ecx
     {
@@ -22116,6 +24169,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.r8 = (s.regs.r8 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe10cc: mov dl, byte ptr [r11 + rdi - 0x25ac125a]
     {
@@ -22143,6 +24198,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe10dc: sub dl, cl
     {
@@ -22164,6 +24221,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe10e4: mov byte ptr [rbp - 0x318], dl
     {
@@ -22182,6 +24241,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe10f0: mov dl, byte ptr [rbp - 0x100]
     {
@@ -22209,6 +24270,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xffffffffffffff18u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1100: mov rdx, qword ptr [rbp - 0x4c0]
     {
@@ -22228,6 +24291,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xcbu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1112: mov edi, edx
     {
@@ -22240,6 +24305,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1118: mov cl, byte ptr [r11 + rdx - 0x25ac125a]
     {
@@ -22267,6 +24334,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1129: sub cl, dl
     {
@@ -22288,6 +24357,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1131: mov byte ptr [rbp - 0x248], cl
     {
@@ -22329,6 +24400,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xaau64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1156: mov r8d, edi
     {
@@ -22341,6 +24414,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.r8 = (s.regs.r8 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe115d: mov dl, byte ptr [r11 + rsi - 0x25ac125a]
     {
@@ -22368,6 +24443,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe116e: sub dl, dil
     {
@@ -22389,6 +24466,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1177: mov byte ptr [rbp - 0x4a0], dl
     {
@@ -22431,6 +24510,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x39u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe119d: mov edi, esi
     {
@@ -22443,6 +24524,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe11a3: mov dl, byte ptr [r11 + rsi - 0x25ac125a]
     {
@@ -22475,6 +24558,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe11ba: mov cl, byte ptr [rbp - 0x140]
     {
@@ -22502,6 +24587,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xfffffffffffffee0u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe11ca: mov rbx, qword ptr [rbp - 0x498]
     {
@@ -22526,6 +24613,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xb4u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe11df: mov r10d, ebx
     {
@@ -22538,6 +24627,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.r10 = (s.regs.r10 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe11e6: mov cl, byte ptr [r11 + rdi - 0x25ac125a]
     {
@@ -22565,6 +24656,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe11f7: sub dl, sil
     {
@@ -22586,6 +24679,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1200: mov byte ptr [rbp - 0x5e8], dl
     {
@@ -22599,6 +24694,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1209: sub cl, bl
     {
@@ -22620,6 +24717,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1211: mov byte ptr [rbp - 0x100], cl
     {
@@ -22661,6 +24760,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xcau64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1232: mov r8d, r9d
     {
@@ -22673,6 +24774,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.r8 = (s.regs.r8 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1239: mov cl, byte ptr [r11 + rsi - 0x25ac125a]
     {
@@ -22700,6 +24803,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.r9 = (s.regs.r9 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe124a: sub cl, r9b
     {
@@ -22721,6 +24826,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1251: mov byte ptr [rbp - 0x498], cl
     {
@@ -22739,6 +24846,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1260: mov sil, byte ptr [rbp - 0x2f0]
     {
@@ -22770,6 +24879,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xf5u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe127c: mov ecx, edi
     {
@@ -22782,6 +24893,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1281: mov dl, byte ptr [r11 + rdi - 0x25ac125a]
     {
@@ -22817,6 +24930,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xfffffffffffffe50u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1297: or dil, 0xfe
     {
@@ -22824,6 +24939,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe129b: sub dl, dil
     {
@@ -22845,6 +24962,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe12a2: mov byte ptr [rbp - 0x4e8], dl
     {
@@ -22876,6 +24995,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x2fu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r15 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe12ba: mov ebx, r15d
     {
@@ -22888,6 +25009,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe12c0: mov dl, byte ptr [r11 + r15 - 0x25ac125a]
     {
@@ -22915,6 +25038,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xfeu64;
         let _v = alu_or(8, _a, _b);
         s.regs.r15 = (s.regs.r15 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe12d0: sub dl, r15b
     {
@@ -22936,6 +25061,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe12d7: mov byte ptr [rbp - 0x490], dl
     {
@@ -22954,6 +25081,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe12e6: mov dl, byte ptr [rbp - 0x540]
     {
@@ -22981,6 +25110,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xfffffffffffffde8u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe12f6: add al, 0xa1
     {
@@ -23000,6 +25131,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xdcu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe12fd: mov edx, eax
     {
@@ -23019,6 +25152,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xf8u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1304: add dl, al
     {
@@ -23080,6 +25215,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xb6u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1337: and r13d, 0x7c
     {
@@ -23087,6 +25224,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7cu64;
         let _v = alu_and(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe133b: add r13d, r13d
     {
@@ -23101,6 +25240,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x68u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1342: sub r10d, r13d
     {
@@ -23150,6 +25291,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xeeu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1365: mov eax, r10d
     {
@@ -23205,6 +25348,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1389: mov qword ptr [rbp - 0xd0], rax
     {
@@ -23230,6 +25375,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x78u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r14 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe139f: mov qword ptr [rbp - 0x540], r14
     {
@@ -23248,6 +25395,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x9fu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe13b4: mov qword ptr [rbp - 0x2c0], rdx
     {
@@ -23272,6 +25421,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x3u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r11 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe13c7: movzx esi, byte ptr [rbp - 0x80]
     {
@@ -23284,6 +25435,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xb6u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe13d2: mov rax, qword ptr [rbp - 0x408]
     {
@@ -23308,6 +25461,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xb2u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe13eb: mov qword ptr [rbp - 0x240], rcx
     {
@@ -23332,6 +25487,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xdau64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r13 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1401: mov rax, qword ptr [rbp - 0x500]
     {
@@ -23362,6 +25519,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x74u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r12 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1418: mov rax, qword ptr [rbp - 0x158]
     {
@@ -23396,6 +25555,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x60u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1430: mov eax, r14d
     {
@@ -23555,6 +25716,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe149c: mov qword ptr [rbp - 0x2f0], rbx
     {
@@ -23568,6 +25731,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.r9 = (s.regs.r9 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe14a6: mov qword ptr [rbp - 0x340], r9
     {
@@ -23615,6 +25780,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x14c0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe14c7: xor ecx, 0x80
     {
@@ -23622,6 +25789,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x80u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe14cd: shl edx, 6
     {
@@ -23636,6 +25805,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x2800u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe14d6: sub ecx, edx
     {
@@ -23657,6 +25828,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x1430u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe14e3: xor eax, ecx
     {
@@ -23664,6 +25837,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe14e5: xor eax, 0x81e8995a
     {
@@ -23671,6 +25846,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x81e8995au64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe14ea: mov rdx, qword ptr [rbp - 0x358]
     {
@@ -23683,6 +25860,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x78u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe14f4: mov rcx, rax
     {
@@ -23695,6 +25874,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x10u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe14fa: lea rbx, [rdx + rax*8]
     {
@@ -23714,6 +25895,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x555d76bu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1509: xor rbx, 0x58
     {
@@ -23721,6 +25904,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x58u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rbx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe150d: or rbx, rcx
     {
@@ -23728,6 +25913,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = s.regs.rcx;
         let _v = alu_or(64, _a, _b);
         s.regs.rbx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1510: mov qword ptr [rbp - 0x7e8], rbx
     {
@@ -23764,6 +25951,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xbcu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r11 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1531: mov rsi, qword ptr [rbp - 0xf0]
     {
@@ -23776,6 +25965,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xbfu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe153f: mov qword ptr [rbp - 0xf0], rsi
     {
@@ -23794,6 +25985,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x1u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1551: mov qword ptr [rbp - 0x148], rdx
     {
@@ -23817,6 +26010,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x30u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1563: mov r15, qword ptr [rbp - 0x98]
     {
@@ -23829,6 +26024,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xceu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r15 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1571: mov eax, ebx
     {
@@ -23940,6 +26137,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe15b1: mov qword ptr [rbp - 0x40], rcx
     {
@@ -23981,6 +26180,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x21u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe15cf: mov rbx, qword ptr [rbp - 0x2b8]
     {
@@ -23993,6 +26194,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x81u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rbx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe15dd: mov qword ptr [rbp - 0x2b8], rbx
     {
@@ -24016,6 +26219,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x86u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe15f2: mov eax, edi
     {
@@ -24077,6 +26282,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe160e: mov qword ptr [rbp - 0x48], rdx
     {
@@ -24120,6 +26327,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe162e: mov qword ptr [rbp - 0x58], rax
     {
@@ -24133,6 +26342,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.r9 = (s.regs.r9 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1635: mov qword ptr [rbp - 0x358], r9
     {
@@ -24171,6 +26382,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe165a: mov qword ptr [rbp - 0x108], rax
     {
@@ -24209,6 +26422,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe167f: mov qword ptr [rbp - 0xd8], rax
     {
@@ -24262,6 +26477,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe16af: mov qword ptr [rbp - 0x78], rax
     {
@@ -24280,6 +26497,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe16b9: mov qword ptr [rbp - 0x38], rax
     {
@@ -24318,6 +26537,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe16db: mov qword ptr [rbp - 0x110], rax
     {
@@ -24351,6 +26572,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe16f6: mov qword ptr [rbp - 0x70], rax
     {
@@ -24404,6 +26627,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1726: mov qword ptr [rbp - 0x1a8], rax
     {
@@ -24422,6 +26647,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1736: mov qword ptr [rbp - 0x98], rax
     {
@@ -24460,6 +26687,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1758: mov qword ptr [rbp - 0x50], rax
     {
@@ -24495,6 +26724,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x76u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1771: or al, 0x7e
     {
@@ -24502,6 +26733,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1773: mov rdx, qword ptr [rbp - 0x4b0]
     {
@@ -24536,6 +26769,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x5u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1789: movzx eax, cl
     {
@@ -24586,6 +26821,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xa6u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe17b1: movzx eax, al
     {
@@ -24626,6 +26863,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x1au64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe17cf: or al, 0x7e
     {
@@ -24633,6 +26872,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe17d1: mov cl, byte ptr [rdx + rcx - 0x358af5be]
     {
@@ -24662,6 +26903,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x5bu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe17e0: movzx eax, cl
     {
@@ -24685,6 +26928,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x88u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe17f1: movzx eax, al
     {
@@ -24708,6 +26953,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x74u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1802: movzx eax, al
     {
@@ -24731,6 +26978,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x3du64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1813: movzx eax, al
     {
@@ -24771,6 +27020,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x68u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1831: or al, 0x7e
     {
@@ -24778,6 +27029,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1833: mov cl, byte ptr [rdx + rcx - 0x358af5be]
     {
@@ -24822,6 +27075,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x66u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1851: movzx eax, cl
     {
@@ -24847,6 +27102,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x38u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r10 = (s.regs.r10 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1862: movzx eax, r10b
     {
@@ -24870,6 +27127,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xe8u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1874: movzx eax, al
     {
@@ -24900,6 +27159,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xb2u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1887: movzx eax, al
     {
@@ -24945,6 +27206,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x3cu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe18aa: movzx eax, cl
     {
@@ -25005,6 +27268,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r14 = (s.regs.r14 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe18de: movzx eax, r14b
     {
@@ -25030,6 +27295,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x90u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe18ee: movzx eax, cl
     {
@@ -25071,6 +27338,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x91u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe190e: movzx eax, al
     {
@@ -25101,6 +27370,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xa4u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1921: movzx eax, al
     {
@@ -25131,6 +27402,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xc0u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1934: movzx eax, al
     {
@@ -25154,6 +27427,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x5u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1945: movzx eax, al
     {
@@ -25199,6 +27474,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xeu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1968: movzx eax, cl
     {
@@ -25244,6 +27521,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x8eu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe198b: movzx eax, cl
     {
@@ -25267,6 +27546,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xf4u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe199c: movzx eax, al
     {
@@ -25297,6 +27578,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x39u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe19af: movzx eax, al
     {
@@ -25320,6 +27603,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xedu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe19c0: movzx eax, al
     {
@@ -25343,6 +27628,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x6fu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe19d1: movzx eax, al
     {
@@ -25366,6 +27653,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xdu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe19e2: movzx eax, al
     {
@@ -25389,6 +27678,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7fu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe19f6: mov rax, rdx
     {
@@ -25409,6 +27700,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1a03: sub dl, cl
     {
@@ -25434,6 +27727,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x26u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1a14: movzx ecx, cl
     {
@@ -25457,6 +27752,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xf4u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1a2b: mov dl, byte ptr [rax + rcx - 0x358af5be]
     {
@@ -25472,6 +27769,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1a35: sub dl, cl
     {
@@ -25604,6 +27903,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x6cu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1ab2: movzx ecx, bl
     {
@@ -25627,6 +27928,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x47u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1ac6: mov dl, byte ptr [rax + rcx - 0x358af5be]
     {
@@ -25642,6 +27945,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1ad0: sub dl, cl
     {
@@ -25686,6 +27991,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xf0u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1af4: movzx ecx, cl
     {
@@ -25709,6 +28016,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x49u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1b08: mov cl, byte ptr [rax + rdx - 0x358af5be]
     {
@@ -25729,6 +28038,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1b15: sub cl, dl
     {
@@ -25774,6 +28085,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xabu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1b39: mov eax, edx
     {
@@ -25807,6 +28120,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xa9u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1b52: mov dil, byte ptr [rbx + rdx - 0x358af5be]
     {
@@ -25822,6 +28137,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1b5d: sub dil, dl
     {
@@ -25848,6 +28165,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xe5u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1b71: xor cl, 0x46
     {
@@ -25855,6 +28174,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x46u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1b74: movzx ecx, cl
     {
@@ -25881,6 +28202,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1b88: sub r15b, dl
     {
@@ -25917,6 +28240,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x48u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1ba0: mov r10b, byte ptr [rbx + rdx - 0x358af5be]
     {
@@ -25944,6 +28269,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x44u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1bb1: sub dil, bl
     {
@@ -25970,6 +28297,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x3eu64;
         let _v = alu_and(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1bbe: xor bl, 4
     {
@@ -25977,6 +28306,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x4u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1bc1: xor dil, 0x3d
     {
@@ -25984,6 +28315,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x3du64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1bc5: add dil, bl
     {
@@ -25998,6 +28331,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1bcc: sub r10b, sil
     {
@@ -26024,6 +28359,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xa8u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1bdb: sub r10b, sil
     {
@@ -26050,6 +28387,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x88u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1be9: sub al, sil
     {
@@ -26257,6 +28596,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x53u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1c91: xor r13b, 0x26
     {
@@ -26264,6 +28605,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x26u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r13 = (s.regs.r13 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1c95: mov byte ptr [rbp - 0x408], r13b
     {
@@ -26282,6 +28625,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x3au64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r13 = (s.regs.r13 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1ca7: mov rcx, qword ptr [rbp - 0x2f0]
     {
@@ -26294,6 +28639,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x86u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1cb1: mov qword ptr [rbp - 0x2f0], rcx
     {
@@ -26307,6 +28654,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x28u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r9 = (s.regs.r9 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1cbc: mov byte ptr [rbp - 0x580], r9b
     {
@@ -26325,6 +28674,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x33u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1ccd: mov qword ptr [rbp - 0x340], rcx
     {
@@ -26343,6 +28694,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x83u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1cdb: mov qword ptr [rbp - 0x40], rcx
     {
@@ -26361,6 +28714,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x10u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1ce6: mov qword ptr [rbp - 0x48], rcx
     {
@@ -26375,6 +28730,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xfffffffffffffb70u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1cf1: xor sil, 0x1b
     {
@@ -26382,6 +28739,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x1bu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1cf5: mov byte ptr [rbp - 0xb8], sil
     {
@@ -26396,6 +28755,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xfffffffffffffa18u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d03: mov rcx, qword ptr [rbp - 0x58]
     {
@@ -26408,6 +28769,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x5du64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d0a: mov qword ptr [rbp - 0x58], rcx
     {
@@ -26426,6 +28789,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xbdu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d18: mov qword ptr [rbp - 0x358], rcx
     {
@@ -26444,6 +28809,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x8fu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r11 = (s.regs.r11 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d2a: xor dl, 0x1c
     {
@@ -26451,6 +28818,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x1cu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d2d: mov byte ptr [rbp - 0xd0], dl
     {
@@ -26464,6 +28833,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r8 = (s.regs.r8 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d37: mov byte ptr [rbp - 0x500], r8b
     {
@@ -26478,6 +28849,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xfffffffffffffad0u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d45: mov r8, qword ptr [rbp - 0xd8]
     {
@@ -26490,6 +28863,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x6u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r8 = (s.regs.r8 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d50: mov rcx, qword ptr [rbp - 0x78]
     {
@@ -26502,6 +28877,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x27u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d57: mov qword ptr [rbp - 0x78], rcx
     {
@@ -26520,6 +28897,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xe7u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d62: mov qword ptr [rbp - 0x38], rcx
     {
@@ -26533,6 +28912,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xb7u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r14 = (s.regs.r14 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d6a: mov byte ptr [rbp - 0x4e0], r14b
     {
@@ -26546,6 +28927,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xc4u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r15 = (s.regs.r15 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d75: xor r12b, 0x9a
     {
@@ -26553,6 +28936,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x9au64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r12 = (s.regs.r12 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d79: mov byte ptr [rbp - 0x80], r12b
     {
@@ -26567,6 +28952,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xffffffffffffff70u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d84: mov rcx, qword ptr [rbp - 0x110]
     {
@@ -26579,6 +28966,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x8eu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d8e: xor byte ptr [rbp - 0x4a0], 0x79
     {
@@ -26587,6 +28976,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xfffffffffffffb60u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d95: mov rsi, qword ptr [rbp - 0x70]
     {
@@ -26599,6 +28990,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x44u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1d9d: mov qword ptr [rbp - 0x70], rsi
     {
@@ -26617,6 +29010,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x65u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r9 = (s.regs.r9 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1dac: mov dl, byte ptr [rbp - 0x218]
     {
@@ -26629,6 +29024,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x59u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1db5: xor byte ptr [rbp - 0xc8], 0xc0
     {
@@ -26637,6 +29034,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _v = alu_xor(8, _a, _b);
         let _addr = (s.regs.rbp).wrapping_add(0xffffffffffffff38u64);
         s.store(_addr, 1, _v);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1dbc: mov r12b, byte ptr [rbp - 0x318]
     {
@@ -26649,6 +29048,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x9fu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r12 = (s.regs.r12 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1dc7: mov rsi, qword ptr [rbp - 0x98]
     {
@@ -26661,6 +29062,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0xbdu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1dd2: mov r14, qword ptr [rbp - 0x50]
     {
@@ -26673,6 +29076,8 @@ fn post_schedule_setup(s: &mut PlanterCore) {
         let _b = 0x47u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r14 = (s.regs.r14 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1dda: mov qword ptr [rbp - 0x50], r14
     {
@@ -27105,6 +29510,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x1u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1f86: lea r15d, [rax + rax]
     {
@@ -27122,6 +29529,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r15 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1f91: and esi, 2
     {
@@ -27129,6 +29538,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1f94: mov r8d, esi
     {
@@ -27197,6 +29608,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1fc0: mov eax, edx
     {
@@ -27216,6 +29629,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1fcb: mov dword ptr [rbp - 0x58], eax
     {
@@ -27241,6 +29656,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1fd9: mov dword ptr [rbp - 0xb0], eax
     {
@@ -27278,6 +29695,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe1ff3: mov dword ptr [rbp - 0x1a8], eax
     {
@@ -27310,6 +29729,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe200b: mov dword ptr [rbp - 0x50], eax
     {
@@ -27342,6 +29763,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2022: mov dword ptr [rbp - 0x70], eax
     {
@@ -27379,6 +29802,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe203b: mov dword ptr [rbp - 0x40], eax
     {
@@ -27408,6 +29833,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x8u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2049: and r8d, 0x10
     {
@@ -27415,6 +29842,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x10u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe204d: mov edx, ecx
     {
@@ -27446,6 +29875,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2062: mov dword ptr [rbp - 0xb8], eax
     {
@@ -27483,6 +29914,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe207d: imul r10d, dword ptr [rbp - 0x118]
     {
@@ -27514,6 +29947,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2095: mov edx, ecx
     {
@@ -27545,6 +29980,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe20aa: mov dword ptr [rbp - 0x98], eax
     {
@@ -27582,6 +30019,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe20c5: mov dword ptr [rbp - 0x78], eax
     {
@@ -27629,6 +30068,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r15 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe20e4: imul r9d, dword ptr [rbp - 0xf0]
     {
@@ -27655,6 +30096,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe20f8: mov dword ptr [rbp - 0x80], eax
     {
@@ -27687,6 +30130,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe210e: mov dword ptr [rbp - 0xc8], eax
     {
@@ -27719,6 +30164,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2127: mov dword ptr [rbp - 0x48], eax
     {
@@ -27746,6 +30193,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe213d: mov r9d, r14d
     {
@@ -27758,6 +30207,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x20u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2144: and r14d, 0x40
     {
@@ -27765,6 +30216,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x40u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2148: mov ecx, r9d
     {
@@ -27796,6 +30249,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe215e: mov dword ptr [rbp - 0x110], eax
     {
@@ -27833,6 +30288,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe217a: mov edx, r9d
     {
@@ -27864,6 +30321,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2192: mov r11d, r9d
     {
@@ -27900,6 +30359,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe21ad: mov r11d, r9d
     {
@@ -27931,6 +30392,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe21c5: mov dword ptr [rbp - 0x90], eax
     {
@@ -27968,6 +30431,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe21e3: mov r11d, r9d
     {
@@ -27999,6 +30464,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe21fa: mov dword ptr [rbp - 0x108], edi
     {
@@ -28026,6 +30493,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2212: mov dword ptr [rbp - 0xd0], ecx
     {
@@ -28044,6 +30513,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x80u64;
         let _v = alu_and(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2223: mov r11d, r9d
     {
@@ -28063,6 +30534,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2231: xor r11d, dword ptr [rbp - 0x1a8]
     {
@@ -28070,6 +30543,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xfffffffffffffe58u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2238: mov ebx, r9d
     {
@@ -28089,6 +30564,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2245: xor ebx, r13d
     {
@@ -28096,6 +30573,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r13 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2248: xor ebx, eax
     {
@@ -28103,6 +30582,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe224a: mov edi, r9d
     {
@@ -28122,6 +30603,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r15 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2257: xor edi, dword ptr [rbp - 0xb0]
     {
@@ -28129,6 +30612,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff50u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe225d: mov r15d, r12d
     {
@@ -28180,6 +30665,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r12 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2285: xor edi, esi
     {
@@ -28187,6 +30674,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2287: imul eax, dword ptr [rbp - 0x138]
     {
@@ -28201,6 +30690,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2290: mov ecx, r9d
     {
@@ -28220,6 +30711,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff48u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22a0: xor ecx, dword ptr [rbp - 0x58]
     {
@@ -28227,6 +30720,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffffa8u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22a3: xor ecx, edx
     {
@@ -28234,6 +30729,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22a5: imul r13d, dword ptr [rbp - 0x1b0]
     {
@@ -28248,6 +30745,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r13 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22b0: mov r13d, r9d
     {
@@ -28267,6 +30766,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff38u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22c2: xor r11d, dword ptr [rbp - 0x110]
     {
@@ -28274,6 +30775,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xfffffffffffffef0u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22c9: xor r13d, dword ptr [rbp - 0x70]
     {
@@ -28281,6 +30784,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff90u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22cd: xor r13d, r10d
     {
@@ -28288,6 +30793,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r10 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22d0: imul r15d, dword ptr [rbp - 0x150]
     {
@@ -28302,6 +30809,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r15 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r11 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22db: mov esi, r9d
     {
@@ -28321,6 +30830,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff68u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22eb: imul r8d, dword ptr [rbp - 0x130]
     {
@@ -28335,6 +30846,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r8 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22f6: xor esi, dword ptr [rbp - 0x50]
     {
@@ -28342,6 +30855,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffffb0u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22f9: xor esi, dword ptr [rbp - 0x108]
     {
@@ -28349,6 +30864,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xfffffffffffffef8u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe22ff: imul r14d, dword ptr [rbp - 0x100]
     {
@@ -28363,6 +30880,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r14 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe230a: mov r8d, ebx
     {
@@ -28394,6 +30913,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xe6u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe231b: sub r8d, eax
     {
@@ -28432,6 +30953,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xdau64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2330: sub r10d, eax
     {
@@ -28470,6 +30993,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x48u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2342: sub r15d, eax
     {
@@ -28496,6 +31021,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff88u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2354: add r8d, 0x73
     {
@@ -28510,6 +31037,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r8 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe235b: xor r12d, dword ptr [rbp - 0x80]
     {
@@ -28517,6 +31046,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff80u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe235f: xor r12d, dword ptr [rbp - 0xd0]
     {
@@ -28524,6 +31055,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff30u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2366: add r10d, 0x6d
     {
@@ -28538,6 +31071,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r11 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe236d: mov r14d, dword ptr [rbp - 0x1a8]
     {
@@ -28557,6 +31092,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r14 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r12 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe237f: mov r14d, r13d
     {
@@ -28588,6 +31125,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xc0u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2391: sub r14d, eax
     {
@@ -28609,6 +31148,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r15 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe239b: imul r9d, dword ptr [rbp - 0x4c0]
     {
@@ -28623,6 +31164,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffffb8u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe23a7: add r14d, 0x60
     {
@@ -28637,6 +31180,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r13 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe23ae: mov edx, dword ptr [rbp - 0xb0]
     {
@@ -28656,6 +31201,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffffc0u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe23bf: mov eax, ecx
     {
@@ -28675,6 +31222,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x6du64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r10 = (s.regs.r10 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe23c8: xor r9d, dword ptr [rbp - 0x90]
     {
@@ -28682,6 +31231,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = s.load((s.regs.rbp).wrapping_add(0xffffffffffffff70u64), 4);
         let _v = alu_xor(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe23cf: lea edi, [r10 + r10]
     {
@@ -28694,6 +31245,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r9 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe23d6: and dil, 0x76
     {
@@ -28701,6 +31254,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x76u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rdi = (s.regs.rdi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe23da: xor eax, ecx
     {
@@ -28708,6 +31263,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe23dc: movzx ebx, al
     {
@@ -28725,6 +31282,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x87u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe23e9: sub r10b, dil
     {
@@ -28762,6 +31321,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe23fe: xor bl, 0x7e
     {
@@ -28769,6 +31330,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x7eu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2401: mov edx, dword ptr [rbp - 0x38]
     {
@@ -28791,6 +31354,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x52bd3067u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2411: mov qword ptr [rbp - 0x40], rdi
     {
@@ -28820,6 +31385,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x52bd3008u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2429: mov eax, ecx
     {
@@ -28852,6 +31419,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2438: xor al, 0xed
     {
@@ -28859,6 +31428,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xedu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe243a: movzx eax, al
     {
@@ -28906,6 +31477,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x36u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2459: sub r10d, eax
     {
@@ -28939,6 +31512,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r9 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe246d: mov eax, esi
     {
@@ -28958,6 +31533,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xc4u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2477: sub r13d, eax
     {
@@ -28979,6 +31556,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r13 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2484: xor r15d, 0x24
     {
@@ -28986,6 +31565,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x24u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r15 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2488: movzx eax, r15b
     {
@@ -28998,6 +31579,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xa6u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2492: mov r9, qword ptr [rbp - 0xa0]
     {
@@ -29015,6 +31598,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x60u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r14 = (s.regs.r14 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe24a2: lea esi, [r14 + r14]
     {
@@ -29027,6 +31612,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xeu64;
         let _v = alu_and(8, _a, _b);
         s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe24aa: sub r14b, sil
     {
@@ -29046,6 +31633,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe24b2: mov edx, ecx
     {
@@ -29072,6 +31661,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x22u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe24bb: sub cl, al
     {
@@ -29093,6 +31684,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rdx & 0xff);
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe24c2: xor cl, 0xea
     {
@@ -29100,6 +31693,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xeau64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe24c5: mov r15, qword ptr [rbp - 0x40]
     {
@@ -29123,6 +31718,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x52bd30d8u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe24da: movzx ecx, byte ptr [r9 + rax]
     {
@@ -29140,6 +31737,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe24e4: mov ebx, ecx
     {
@@ -29159,6 +31758,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x22u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe24ea: sub cl, al
     {
@@ -29206,6 +31807,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xff);
         let _v = alu_or(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe24fe: movzx ecx, cl
     {
@@ -29218,6 +31821,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xe3u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2508: mov byte ptr [rdi + rcx + 0x1a00], r14b
     {
@@ -29231,6 +31836,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.r12 & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2513: movzx ecx, al
     {
@@ -29248,6 +31855,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x7bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe251c: lea esi, [rcx + rcx]
     {
@@ -29267,6 +31876,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x68u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2525: neg esi
     {
@@ -29291,6 +31902,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x83u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2536: xor r14d, eax
     {
@@ -29298,6 +31911,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2539: mov eax, edx
     {
@@ -29343,6 +31958,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x52bd3046u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2554: lea edx, [rax + rax]
     {
@@ -29362,6 +31979,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x10u64;
         let _v = alu_and(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe255d: neg edx
     {
@@ -29386,6 +32005,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rbx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe256a: mov rdx, r11
     {
@@ -29398,6 +32019,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xceu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2570: xor rdx, 0x52bd30be
     {
@@ -29405,6 +32028,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x52bd30beu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2577: mov eax, edx
     {
@@ -29430,6 +32055,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x73u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r8 = (s.regs.r8 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2581: lea ebx, [r8 + r8]
     {
@@ -29442,6 +32069,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x72u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2588: sub r8b, bl
     {
@@ -29456,6 +32085,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xcfu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r14 = (s.regs.r14 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe258f: add cl, r14b
     {
@@ -29475,6 +32106,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x76u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2597: add cl, cl
     {
@@ -29489,6 +32122,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xe0u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe259c: add cl, bl
     {
@@ -29528,6 +32163,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x9bu64;
         let _v = alu_xor(32, _a, _b);
         s.regs.r10 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe25b7: movzx eax, al
     {
@@ -29547,6 +32184,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x6cu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe25c2: mov byte ptr [rdi + rax + 0x2460], r8b
     {
@@ -29570,6 +32209,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xe3u64;
         let _v = alu_xor(64, _a, _b);
         s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe25d7: mov rdi, qword ptr [rbp - 0xe0]
     {
@@ -29587,6 +32228,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x75u64;
         let _v = alu_or(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe25e4: sub cl, al
     {
@@ -29620,6 +32263,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x98u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe25f1: sub cl, al
     {
@@ -29653,6 +32298,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x5u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe25fe: mov eax, ebx
     {
@@ -29665,6 +32312,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x1u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2602: mov edx, eax
     {
@@ -29677,6 +32326,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x4cu64;
         let _v = alu_or(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2607: xor dl, bl
     {
@@ -29684,6 +32335,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rbx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2609: xor dl, 0x4d
     {
@@ -29691,6 +32344,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x4du64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe260c: add dl, dl
     {
@@ -29719,6 +32374,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rcx & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2614: mov ecx, eax
     {
@@ -29731,6 +32388,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x1bu64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2619: add al, al
     {
@@ -29745,6 +32404,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xaeu64;
         let _v = alu_and(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe261d: xor al, 0x88
     {
@@ -29752,6 +32413,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x88u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe261f: add al, cl
     {
@@ -29784,6 +32447,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x52bd30fbu64;
         let _v = alu_xor(64, _a, _b);
         s.regs.r11 = _v;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2635: movzx eax, byte ptr [rdi + r11]
     {
@@ -29796,6 +32461,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x75u64;
         let _v = alu_or(8, _a, _b);
         s.regs.r11 = (s.regs.r11 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe263e: sub al, r11b
     {
@@ -29829,6 +32496,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe264d: sub al, cl
     {
@@ -29862,6 +32531,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xa57a60ceu64;
         let _v = alu_and(32, _a, _b);
         s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe265d: neg ecx
     {
@@ -29898,6 +32569,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x5u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2670: mov edx, edi
     {
@@ -29910,6 +32583,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x52bd3000u64;
         let _v = alu_xor(32, _a, _b);
         s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2678: xor esi, esi
     {
@@ -29917,6 +32592,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rsi & 0xffffffff);
         let _v = alu_xor(32, _a, _b);
         s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe267a: cmp edx, 0xff
     {
@@ -29948,6 +32625,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0x2u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rbx = (s.regs.rbx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe268b: sub cl, bl
     {
@@ -29969,6 +32648,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xe2u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.r13 = (s.regs.r13 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2694: xor cl, al
     {
@@ -29976,6 +32657,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = (s.regs.rax & 0xff);
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe2696: lea eax, [r13 + r13]
     {
@@ -29988,6 +32671,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xc8u64;
         let _v = alu_and(8, _a, _b);
         s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe269d: sub r13b, al
     {
@@ -30002,6 +32687,8 @@ fn window_iteration(s: &mut PlanterCore) {
         let _b = 0xe3u64;
         let _v = alu_xor(8, _a, _b);
         s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
     }
     // 0xe26a3: add r13b, 0x64
     {

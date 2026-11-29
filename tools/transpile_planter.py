@@ -362,15 +362,14 @@ TEMPLATE = r'''// Copyright 2026 lazyeel (https://github.com/lazyeel)
 //! Exact pure-Rust transcription of the complete planter genesis.
 //! No Apple machine code or runtime memory image is present in this module.
 
-use crate::planter_tables;
+use crate::{mixer_genesis::MixerGenesisState, planter_tables};
 
 pub(crate) const LIB_BASE: u64 = 0x7ffff7679000;
 const RBP: u64 = 0x7fffffffa1b0;
 const ARENA_BASE: u64 = 0x7ffff7814600;
-const PLANTER_BASE: u64 = RBP - 0x44a0;
+const DEPOT_BASE: u64 = 0x7ffff780f300;
 const SCHEDULE_OFFSET: u64 = 0x18d0;
 const STATIC_POINTERS: u64 = LIB_BASE + 0x184060;
-const FRAME_BOTTOM: u64 = RBP - 0x5000;
 const FRAME_LEN: usize = 0x6000;
 const SCHEDULE_LEN: usize = 0xf0;
 
@@ -400,40 +399,90 @@ impl PlanterCore {
             arena: *arena,
         };
         s.regs.rbp = RBP;
-        s.regs.rsi = 0x4d5;
-        s.regs.r13 = STATIC_POINTERS;
-        s.store(RBP - 0x1c0, 8, ARENA_BASE);
-        s.store(RBP - 0x30, 8, PLANTER_BASE);
-        s.store(RBP - 0x208, 8, PLANTER_BASE - 0x10);
-        s.store(RBP - 0x180, 8, PLANTER_BASE + 0x2980);
-        s.store(RBP - 0xb8, 8, 0x3530c296);
-        s.store(RBP - 0x1f0, 8, 0x8d3a63fb);
-        s.store(RBP - 0x108, 4, 0x81a7e77f);
-        s.store(RBP - 0xd8, 4, 0x1a2a37eb);
-        s.store(RBP - 0x110, 4, 0xd98e6ab6);
-        s.store(RBP - 0x1a8, 4, 0xcb61306c);
+        s.seed();
         s
+    }
+
+    fn seed(&mut self) {
+        self.regs.rsi = 0x4d5;
+        self.regs.r13 = STATIC_POINTERS;
+        let rbp = self.regs.rbp;
+        let planter = self.planter_base();
+        self.store(rbp - 0x1c0, 8, ARENA_BASE);
+        self.store(rbp - 0x30, 8, planter);
+        self.store(rbp - 0x208, 8, planter - 0x10);
+        self.store(rbp - 0x180, 8, planter + 0x2980);
+        self.store(rbp - 0xb8, 8, 0x3530c296);
+        self.store(rbp - 0x1f0, 8, 0x8d3a63fb);
+        self.store(rbp - 0x108, 4, 0x81a7e77f);
+        self.store(rbp - 0xd8, 4, 0x1a2a37eb);
+        self.store(rbp - 0x110, 4, 0xd98e6ab6);
+        self.store(rbp - 0x1a8, 4, 0xcb61306c);
+    }
+
+    fn from_mixer_genesis(state: &MixerGenesisState, arena: &[u8; 240]) -> Self {
+        let r = &state.registers;
+        let mut s = Self {
+            regs: Registers {
+                rax: r[0], rbx: r[1], rcx: r[2], rdx: r[3],
+                rsi: r[4], rdi: r[5], rbp: r[6],
+                r8: r[8], r9: r[9], r10: r[10], r11: r[11],
+                r12: r[12], r13: r[13], r14: r[14], r15: r[15],
+            },
+            zf: false,
+            cf: false,
+            frame: state.frame.clone(),
+            arena: *arena,
+        };
+        s.seed();
+        s
+    }
+
+    fn finish_mixer_genesis(mut self, state: &mut MixerGenesisState) {
+        // Measured block-0 prologue: 0xdd7b0 loads this immediate, 0xdd7ba
+        // adds the first external call's DEPOT_BASE return, and 0xdd7c1 keeps
+        // the result in r13 for the stores at 0xdd876 and 0xdd893.
+        let marker = 0x5786769405fc6795u64.wrapping_add(DEPOT_BASE);
+        let rbp = self.regs.rbp;
+        self.store(rbp - 0xe30, 8, marker);
+        self.store(rbp - 0xcb0, 8, marker);
+        let r = self.regs;
+        let rsp = state.registers[7];
+        state.registers = [
+            r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, rsp,
+            r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15,
+        ];
+        state.frame = self.frame;
+    }
+
+    fn frame_bottom(&self) -> u64 {
+        self.regs.rbp.wrapping_sub(0x5000)
+    }
+
+    fn planter_base(&self) -> u64 {
+        self.regs.rbp.wrapping_sub(0x44a0)
     }
 
     fn link(&mut self) {
         // The only data carried between rounds: four output-dependent masks.
-        let a = self.load(RBP - 0x78, 4) ^ 0x75f919ee;
-        let b = self.load(RBP - 0xd0, 4) ^ 0x72808175;
-        let c = self.load(RBP - 0x70, 4) ^ 0x5e280a83;
-        let d = self.load(RBP - 0x80, 4) ^ 0x1841dc71;
-        self.store(RBP - 0x1a8, 4, a);
-        self.store(RBP - 0x110, 4, b);
-        self.store(RBP - 0xd8, 4, c);
-        self.store(RBP - 0x108, 4, d);
-        let cursor = self.load(RBP - 0xb8, 8).wrapping_add(0x10);
-        self.store(RBP - 0xb8, 8, cursor);
+        let a = self.load(self.regs.rbp - 0x78, 4) ^ 0x75f919ee;
+        let b = self.load(self.regs.rbp - 0xd0, 4) ^ 0x72808175;
+        let c = self.load(self.regs.rbp - 0x70, 4) ^ 0x5e280a83;
+        let d = self.load(self.regs.rbp - 0x80, 4) ^ 0x1841dc71;
+        self.store(self.regs.rbp - 0x1a8, 4, a);
+        self.store(self.regs.rbp - 0x110, 4, b);
+        self.store(self.regs.rbp - 0xd8, 4, c);
+        self.store(self.regs.rbp - 0x108, 4, d);
+        let cursor = self.load(self.regs.rbp - 0xb8, 8).wrapping_add(0x10);
+        self.store(self.regs.rbp - 0xb8, 8, cursor);
         self.regs.rsi = 0x4d5;
         self.regs.r13 = STATIC_POINTERS;
     }
 
     fn read8(&self, address: u64) -> u8 {
-        if address >= FRAME_BOTTOM && address < FRAME_BOTTOM + FRAME_LEN as u64 {
-            return self.frame[(address - FRAME_BOTTOM) as usize];
+        let bottom = self.frame_bottom();
+        if address >= bottom && address < bottom + FRAME_LEN as u64 {
+            return self.frame[(address - bottom) as usize];
         }
         if address >= ARENA_BASE && address < ARENA_BASE + self.arena.len() as u64 {
             return self.arena[(address - ARENA_BASE) as usize];
@@ -455,15 +504,16 @@ impl PlanterCore {
 
     fn store(&mut self, address: u64, size: usize, value: u64) {
         assert!(matches!(size, 1 | 2 | 4 | 8));
-        assert!(address >= FRAME_BOTTOM && address + size as u64 <= FRAME_BOTTOM + FRAME_LEN as u64,
+        let bottom = self.frame_bottom();
+        assert!(address >= bottom && address + size as u64 <= bottom + FRAME_LEN as u64,
                 "unclassified planter write at {address:#x}");
-        let offset = (address - FRAME_BOTTOM) as usize;
+        let offset = (address - bottom) as usize;
         self.frame[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
     }
 
     fn schedule(&self) -> [u8; SCHEDULE_LEN] {
-        let address = PLANTER_BASE + SCHEDULE_OFFSET;
-        let offset = (address - FRAME_BOTTOM) as usize;
+        let address = self.planter_base() + SCHEDULE_OFFSET;
+        let offset = (address - self.frame_bottom()) as usize;
         let mut out = [0u8; SCHEDULE_LEN];
         out.copy_from_slice(&self.frame[offset..offset + SCHEDULE_LEN]);
         out
@@ -474,8 +524,8 @@ impl PlanterCore {
         let offsets = [0xd60usize, 0x1390, 0x1a00, 0x1f30, 0x2460, 0xc50, 0x1280];
         let mut tables = [[0u8; 256]; 7];
         for (table, window_offset) in tables.iter_mut().zip(offsets) {
-            let address = PLANTER_BASE + window_offset as u64;
-            let offset = (address - FRAME_BOTTOM) as usize;
+            let address = self.planter_base() + window_offset as u64;
+            let offset = (address - self.frame_bottom()) as usize;
             table.copy_from_slice(&self.frame[offset..offset + 256]);
         }
         tables
@@ -549,6 +599,24 @@ pub(crate) fn expand(arena: &[u8; 240]) -> ([u8; SCHEDULE_LEN], [[u8; 256]; 7]) 
         window_iteration(&mut s);
     }
     (s.schedule(), s.window_tables())
+}
+
+/// Execute the same measured planter over a complete explicit native state.
+/// Unlike `expand`, this preserves every frame/register side effect needed by
+/// the subsequent mixer-genesis circuits. Heap, depot and RW remain untouched.
+pub(crate) fn transform_mixer_genesis(state: &mut MixerGenesisState, arena: &[u8; 240]) {
+    let mut s = PlanterCore::from_mixer_genesis(state, arena);
+    for block in 0..15 {
+        if block != 0 {
+            s.link();
+        }
+        round_core(&mut s);
+    }
+    post_schedule_setup(&mut s);
+    for _ in 0..256 {
+        window_iteration(&mut s);
+    }
+    s.finish_mixer_genesis(state);
 }
 
 #[allow(clippy::all, unused_parens)]
