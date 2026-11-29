@@ -704,3 +704,25 @@ direct-copy source and optional 32/3/23-byte fields.
 This closes the compact constructor, not its full End genesis or clean
 acceptance. Details and measurements are in
 `research-runs/warm-state-compact-2026-11-28.md`.
+
+---
+
+## 32. Post-planter MixerState circuit closed — 2026-11-29
+
+The 230,295-record suffix after the final planter tail decomposes into **130 +
+759×159 + 581 + 415×256 + 2,662 instructions**. Both independent inputs execute
+identical PCs and all repeated periods are verified across every iteration.
+`mixer_genesis::transform_post_planter` matches complete semantic state at all
+five stage boundaries on **2/2 inputs**; its resulting `MixerState` feeds the
+existing ten-round mixer and reproduces **160/160 body-A bytes per input**.
+
+The measured genesis heap is a 16-byte header plus the old 160-byte mixer heap.
+The final checkpoint excludes the first mixer instruction, and all six states
+per input come from one process. Production contains only arithmetic and
+actual-read non-executable lookup pages, not an Apple image, capture reads or a
+native subprocess.
+
+This is the complete **post-planter transform over an explicit initial state**,
+not yet cold SPIM/entropy-only state genesis. Next are construction of that
+initial state, subsequent digest-state genesis, and a synthetic Apple `ec=0`
+gate. Details are in `research-runs/mixer-genesis-circuit-2026-11-29.md`.

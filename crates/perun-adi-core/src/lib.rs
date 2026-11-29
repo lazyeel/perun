@@ -26,6 +26,8 @@
 //! * [`spim`]        -- the 347-byte Start input: 264 payload + Body B + tag;
 //! * [`mixer`]       -- the fixed ten-round body-A circuit over an explicit
 //!   semantic initial state (whose own genesis is tracked separately);
+//! * [`mixer_genesis`] -- the measured path from the planter tail to the first
+//!   mixer read, decomposed into repeated and straight-line circuits;
 //! * [`otp`]         -- independent warm-OTP execution with a semantic native
 //!   ABI rather than trace/callee replay;
 //! * [`warm`]        -- compact semantic WarmState construction without heap/RW
@@ -107,8 +109,24 @@ mod end_tail_tables;
 pub mod fold_zone;
 pub mod identity;
 pub mod mixer;
+pub mod mixer_bridge;
+mod mixer_bridge_core;
+mod mixer_bridge_tables;
 mod mixer_core;
+pub mod mixer_genesis;
+pub mod mixer_loop415;
+mod mixer_loop415_core;
+mod mixer_loop415_tables;
+pub mod mixer_loop759;
+mod mixer_loop759_core;
+mod mixer_loop759_tables;
+pub mod mixer_prefix;
+mod mixer_prefix_core;
+mod mixer_prefix_tables;
 mod mixer_tables;
+pub mod mixer_tail;
+mod mixer_tail_core;
+mod mixer_tail_tables;
 pub mod otp;
 pub mod planter;
 mod planter_core;

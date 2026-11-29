@@ -189,12 +189,12 @@ def emit(ins):
             "let _c = %s;" % read_op(ins, 2),
             "let _v = alu_%s(%d, _a, _b, _c);" % (mn, width),
         ] + write_op(ins, 0)
-    if mn == "rol" and n == 2:
+    if mn in ("rol", "ror") and n == 2:
         width = bits(ins)
         return [
             "let _a = %s;" % read_op(ins, 0),
             "let _b = %s;" % read_op(ins, 1),
-            "let _v = alu_rol(%d, _a, _b);" % width,
+            "let _v = alu_%s(%d, _a, _b);" % (mn, width),
         ] + write_op(ins, 0)
     if mn == "neg" and n == 1:
         return emit_assignment(ins, "alu_sub(%d, 0, %s)" % (bits(ins), read_op(ins, 0)))
