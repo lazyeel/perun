@@ -202,3 +202,85 @@ fn complete_planter_chains_into_genesis_without_a_post_planter_oracle_state() {
         "pure-Rust linked planter: 2 cases, downstream-visible state parity, 160/160 body-A bytes"
     );
 }
+
+#[test]
+fn extended_native_matrix_matches_both_rust_paths_and_body_a() {
+    let Some(root) = std::env::var_os("PERUN_MIXER_MATRIX_DIR").map(PathBuf::from) else {
+        eprintln!("PERUN_MIXER_MATRIX_DIR unset -- skipping the extended mixer matrix");
+        return;
+    };
+    let names = [
+        "seq",
+        "a5",
+        "ff",
+        "one",
+        "reverse",
+        "prng",
+        "spim-end2",
+        "spim-serial1",
+        "spim-prov1",
+        "spim-prov2",
+    ];
+    let mut checked = 0usize;
+    for case_name in names {
+        let states = read(&root.join(format!("{case_name}.bin")));
+        assert_eq!(states.len(), 3 * STATE_LEN, "{case_name}: state count");
+        let spim_bytes = read(&root.join(format!("{case_name}.spim.bin")));
+        let spim = Spim::parse(&spim_bytes).expect("valid matrix SPIM");
+        let expected_final = load_state(&states, 2);
+
+        let mut post = load_state(&states, 1);
+        transform_post_planter(&mut post);
+        assert_same_state(&post, &expected_final, &format!("{case_name}/post-planter"));
+
+        let mut combined = load_state(&states, 0);
+        transform_from_pre_planter(&mut combined, &spim);
+        assert_projected_state(
+            &combined,
+            &expected_final,
+            &format!("{case_name}/pre-planter"),
+        );
+
+        let cpim = read(&root.join(format!("{case_name}.cpim.bin")));
+        assert_eq!(cpim.len(), 0x114);
+        let mut mixer = combined.to_mixer_state();
+        let actual = body_a(&mut mixer);
+        assert!(
+            actual.as_slice() == &cpim[0x18..0xB8],
+            "{case_name}: extended-matrix body-A diverged"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 10);
+    eprintln!(
+        "pure-Rust extended mixer matrix: {checked} cases, both paths, 160/160 body-A bytes each"
+    );
+}
+
+#[test]
+fn extreme_arena_matrix_matches_native_state_and_body_a() {
+    let Some(root) = std::env::var_os("PERUN_MIXER_ARENA_DIR").map(PathBuf::from) else {
+        eprintln!("PERUN_MIXER_ARENA_DIR unset -- skipping the extreme arena matrix");
+        return;
+    };
+    let mut checked = 0usize;
+    for case_name in ["arena-zero", "arena-ff", "arena-prng"] {
+        let states = read(&root.join(format!("{case_name}.bin")));
+        assert_eq!(states.len(), 2 * STATE_LEN);
+        let spim_bytes = read(&root.join(format!("{case_name}.spim.bin")));
+        let spim = Spim::parse(&spim_bytes).expect("structurally valid arena variant");
+        let expected_final = load_state(&states, 1);
+        let mut combined = load_state(&states, 0);
+        transform_from_pre_planter(&mut combined, &spim);
+        assert_projected_state(&combined, &expected_final, case_name);
+
+        let mut expected_mixer = expected_final.to_mixer_state();
+        let expected = body_a(&mut expected_mixer);
+        let mut actual_mixer = combined.to_mixer_state();
+        let actual = body_a(&mut actual_mixer);
+        assert_eq!(actual, expected, "{case_name}: body-A diverged");
+        checked += 1;
+    }
+    assert_eq!(checked, 3);
+    eprintln!("pure-Rust extreme arena matrix: {checked} cases, 160/160 body-A bytes each");
+}

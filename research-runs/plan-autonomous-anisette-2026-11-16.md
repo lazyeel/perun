@@ -748,3 +748,25 @@ explicitly unreconstructed; the gate rejects every other frame difference.
 This removes the post-planter oracle boundary, not the explicit pre-planter
 state or digest-state boundary. Details are in
 `research-runs/mixer-pre-planter-link-2026-11-29.md`.
+
+---
+
+## 34. Thirteen-input MixerState matrix and attribution — 2026-11-30
+
+Ten native cases (six controlled-entropy inputs and four independent network
+SPIM+identity pairs) plus three extreme arena replays all execute the same
+**401,312-record PC stream**. Full and per-stage RVA SHA-256 values match with
+no divergent instruction. Both Rust paths and the ten-round mixer pass on the
+same inputs: complete post-planter state on 10/10, documented pre-planter
+projection on 13/13, and **160/160 body-A bytes on 13/13**. This is a strong
+hidden-branch gate for the measured classes, not a universal-input proof.
+
+A normalized identity/epoch trio has zero required-frame/RW/register changes.
+`identity[0] ^= 1` changes exactly **20 heap bytes `0x48..0x5b`**; `epoch+3600`
+changes exactly **2 heap bytes `0x8e..0x8f`**. CPIM section diffs match the
+known attribution matrix. These slots are now the focused cold-state boundary.
+
+Next are the same PC matrix for End `middle2/middle3`, heap-slot generation and
+Warm field write-provenance. Warm tag-8 source32 is `end_source32a` input, not
+A→B→C output. Details are in
+`research-runs/mixer-validation-matrix-2026-11-30.md`.
