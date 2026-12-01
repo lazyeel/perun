@@ -770,3 +770,22 @@ Next are the same PC matrix for End `middle2/middle3`, heap-slot generation and
 Warm field write-provenance. Warm tag-8 source32 is `end_source32a` input, not
 A→B→C output. Details are in
 `research-runs/mixer-validation-matrix-2026-11-30.md`.
+
+---
+
+## 35. End middle2/middle3 hidden-branch matrix — 2026-12-01
+
+Five independent native provisioning lineages and seven post-validation
+semantic-state mutations now execute identical PCs through the tag interval.
+Including the required replay baseline, **13/13 streams** have no divergent
+instruction and matching full/per-stage hashes. Complete Rust middle2+middle3
+checkpoint parity passes on all five native and all eight replay bundles.
+
+The replay first proves all **51,362 native PCs**, then applies single-bit,
+tag-zero/FF and full-page zero/FF/PRNG mutations. These are explicitly CFF
+robustness inputs, not successful Apple provisioning. Raw PTM/TK and other
+wrapper-rejected variants are excluded rather than misreported as branches.
+This closes the measured two-input hidden-branch concern, not End state genesis.
+
+Details are in `research-runs/end-validation-matrix-2026-12-01.md`. Next are
+Warm field write-provenance and cold heap-slot generation.

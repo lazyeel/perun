@@ -297,3 +297,36 @@ fn complete_tag_chain_matches_on_two_states() {
     }
     eprintln!("complete End tag chain: tag_round -> middle0 -> middle1 -> middle2 -> middle3 -> tagfinal matched on 2 states");
 }
+
+#[test]
+fn extended_middle_matrix_matches_every_checkpoint() {
+    let Some(root) = std::env::var_os("PERUN_END_TAG_MATRIX_DIR").map(PathBuf::from) else {
+        eprintln!("PERUN_END_TAG_MATRIX_DIR unset -- skipping the extended middle matrix");
+        return;
+    };
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&root)
+        .expect("read the End matrix directory")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|extension| extension == "bin"))
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "no prepared End matrix states");
+    let mut checked = 0usize;
+    for path in paths {
+        let case = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).expect("read private End matrix states");
+        assert_eq!(bytes.len(), 3 * STATE_LEN, "{case}: checkpoint count");
+        let mut middle2 = Box::new(middle_state!(TagMiddle2State, &bytes[..STATE_LEN]));
+        let mut middle3 = Box::new(middle_state!(
+            TagMiddle3State,
+            &bytes[STATE_LEN..2 * STATE_LEN]
+        ));
+        let expected = Box::new(middle_state!(TagMiddle3State, &bytes[2 * STATE_LEN..]));
+        transform_tag_middle2(&mut middle2);
+        assert_state!(middle2, middle3, case);
+        transform_tag_middle3(&mut middle3);
+        assert_state!(middle3, expected, case);
+        checked += 1;
+    }
+    eprintln!("extended End middle matrix: {checked} cases, middle2+middle3 full-state parity");
+}
