@@ -59,7 +59,17 @@ impl core::fmt::Debug for WarmState {
 impl WarmState {
     /// Build the semantic case bundle consumed by [`crate::otp::run_otp`].
     /// Static lookup ranges are shared; per-state fields are overlaid last.
+    /// Only the four public OTP output arguments, DS_ID and RSP affect the
+    /// measured computation. Other GP values and every XMM register are
+    /// canonicalized to zero; PERUNST retains the original entry state for a
+    /// lossless container round-trip.
     pub fn to_case_bundle(&self) -> CaseBundle {
+        let mut registers = self.registers;
+        for (index, value) in registers.iter_mut().enumerate() {
+            if !matches!(index, 2 | 3 | 4 | 5 | 7 | 8) {
+                *value = 0;
+            }
+        }
         let mut seeds = warm_static::seed_ranges();
         seeds.push((DIRECT_COPY_ADDRESS, self.direct_copy.to_vec()));
         if let Some(source32) = self.source32 {
@@ -77,11 +87,37 @@ impl WarmState {
             tsc_base: TSC_BASE,
             otp_addr: OTP_ADDRESS,
             otp: vec![0; OTP_LEN],
-            gpr: self.registers,
-            xmm: self.xmm,
+            gpr: registers,
+            xmm: [[0; 16]; 16],
             seeds,
             stubs: Vec::new(),
             mem: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loader_canonicalizes_unused_entry_registers() {
+        let state = WarmState {
+            registers: core::array::from_fn(|index| index as u64 + 1),
+            xmm: [[0xA5; 16]; 16],
+            direct_copy: [0; DIRECT_COPY_LEN],
+            source32: None,
+            auxiliary_a: None,
+            auxiliary_b: None,
+        };
+        let bundle = state.to_case_bundle();
+        for (index, value) in bundle.gpr.iter().enumerate() {
+            if matches!(index, 2 | 3 | 4 | 5 | 7 | 8) {
+                assert_eq!(*value, index as u64 + 1);
+            } else {
+                assert_eq!(*value, 0);
+            }
+        }
+        assert!(bundle.xmm.iter().all(|value| *value == [0; 16]));
     }
 }
