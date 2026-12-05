@@ -810,3 +810,28 @@ its address is allocator-dependent. The first observed writer reads CoreADI RVA
 not a completed WarmState genesis. No Windows artifact was used as an oracle.
 
 Details are in `research-runs/warm-entry-and-provenance-2026-12-01.md`.
+
+---
+
+## 37. Original 384-byte warm-source producer closed — 2026-12-04
+
+The source generator decomposes into **23 × 9,511 + 582 instructions**, stopping
+immediately after `0xFA817` and before `0xFA81B`. Two Android lineages execute
+identical PCs through the final boundary. All 384 destination bytes are written
+and none is read; six earlier missing watch events were unchanged-value stores,
+not skipped control flow.
+
+The explicit input is a GP file, a 3,072-byte frame, ten per-case RW words and
+368 PTM bytes (`PTM[0x28..0x198]`). Actual-read non-executable lookup data uses
+13 static pages. Generated Rust contains no Apple image, capture read, expected
+output or native subprocess.
+
+Canonical replay proves every native PC and native final semantic state before
+exporting 25 same-process checkpoints per lineage. Rust matches all **2 × 25**
+GP/frame/source checkpoints and also passes a zero-initialized source-workspace
+run on both lineages. The result independently matches same-run `source384.bin`.
+
+This is not yet `WarmState.direct_copy`: a same-lineage warm-entry comparison
+proves that a post-copy transformation remains. Initial-state genesis,
+source32/auxiliary provenance and complete End→own-WarmState→OTP stay open.
+Details are in `research-runs/warm-source-circuit-2026-12-04.md`.

@@ -32,6 +32,8 @@
 //!   ABI rather than trace/callee replay;
 //! * [`warm`]        -- compact semantic WarmState construction without heap/RW
 //!   dumps or a required native `adi.pb`;
+//! * [`warm_source`] -- the independent 384-byte warm-source producer over an
+//!   explicit semantic pre-loop state (whose own genesis remains separate);
 //! * [`end_header`] -- the measured fixed 53-byte provisioning-state prefix;
 //! * [`end_final4`] -- the independent 20-iteration producer of the final
 //!   four-byte native state word;
@@ -138,6 +140,9 @@ pub mod spim;
 pub mod start;
 pub mod state;
 pub mod warm;
+pub mod warm_source;
+mod warm_source_core;
+mod warm_source_tables;
 mod warm_static;
 pub mod warmvm;
 pub mod word_channels;

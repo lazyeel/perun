@@ -197,7 +197,13 @@ def emit(ins):
             "let _v = alu_%s(%d, _a, _b);" % (mn, width),
         ] + write_op(ins, 0)
     if mn == "neg" and n == 1:
-        return emit_assignment(ins, "alu_sub(%d, 0, %s)" % (bits(ins), read_op(ins, 0)))
+        width = bits(ins)
+        return [
+            "let _a = %s;" % read_op(ins, 0),
+            "let _v = alu_sub(%d, 0, _a);" % width,
+            "s.zf = _v == 0;",
+            "s.cf = (_a & mask(%d)) != 0;" % width,
+        ] + write_op(ins, 0)
     if mn == "not" and n == 1:
         return emit_assignment(ins, "!(%s)" % read_op(ins, 0))
     if mn == "mul" and n == 1 and bits(ins) == 8:
@@ -243,11 +249,11 @@ def audit_flags(insns):
     for ins in insns:
         mn = ins.mnemonic
         if mn in FLAG_CONSUMERS:
-            if source not in ("cmp", "test", "and", "or", "xor"):
+            if source not in ("cmp", "test", "and", "or", "xor", "neg"):
                 raise ValueError("unproven flag source at %#x: %s" % (ins.address, ins.op_str))
             if mn == "adc":
                 source = None
-        elif mn in ("cmp", "test", "and", "or", "xor"):
+        elif mn in ("cmp", "test", "and", "or", "xor", "neg"):
             source = mn
         elif mn not in FLAG_NEUTRAL:
             source = None
