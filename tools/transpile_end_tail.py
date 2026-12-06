@@ -529,6 +529,22 @@ def render_core(insns):
         text += ("\n#[allow(clippy::all, unused_parens)]\n"
                  f"fn last_core(s: &mut {names['core']}) {{\n" +
                  render_body(insns[:1]) + "\n}\n")
+    if MODE == "source60":
+        text = text.replace(
+            "#[allow(clippy::all, unused_parens)]\nfn block_core",
+            "/// Execute 23 full source circuits and the 24th measured store only.\n"
+            "pub fn transform_source24(state: &mut Source60State) -> [u8; 0x18] {\n"
+            "    let mut core = Source60Core::new(state);\n"
+            "    for _ in 0..23 {\n"
+            "        block_core(&mut core);\n"
+            "    }\n"
+            "    last_core(&mut core);\n"
+            "    core.finish(state);\n"
+            "    state.tail[..0x18].try_into().expect(\"24-byte Start source-24 output\")\n"
+            "}\n\n"
+            "#[allow(clippy::all, unused_parens)]\nfn block_core",
+            1,
+        )
     if "rol" in used:
         text = text.replace(
             "/// Execute ",

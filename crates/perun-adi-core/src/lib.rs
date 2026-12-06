@@ -20,6 +20,12 @@
 //!   cold-canon dump parsed to its length-delimited sections);
 //! * [`start`]       -- capture-free 276-byte CPIM assembly from explicit
 //!   semantic SPIM/entropy/mixer/digest inputs;
+//! * [`start_source24`] -- the exact 24-store Start instance of the measured
+//!   42-instruction source circuit;
+//! * [`start_source32c`] -- the two 488-instruction Start source-32c passes;
+//! * [`cold_stages`] -- the small D4/F8 cold-heap circuits with exact final-store
+//!   boundaries;
+//! * [`cold_heap`] -- capture-free assembly of the complete 160-byte cold heap;
 //! * [`state`]       -- the versioned provisioning-state container and
 //!   the lossless codec for Apple's `adi.pb`;
 //! * [`identity`]    -- the 16-byte `adi_identifier` and its bound half;
@@ -65,6 +71,12 @@
 
 pub mod body_a;
 pub mod chain;
+mod cold_d4_core;
+mod cold_d4_tables;
+mod cold_f8_core;
+mod cold_f8_tables;
+pub mod cold_heap;
+pub mod cold_stages;
 pub mod conveyor;
 pub mod cpim;
 pub mod cpim_engine;
@@ -141,6 +153,10 @@ pub mod sha256;
 pub mod simd_cycles;
 pub mod spim;
 pub mod start;
+pub mod start_source24;
+pub mod start_source32c;
+mod start_source32c_core;
+mod start_source32c_tables;
 pub mod state;
 pub mod warm;
 pub mod warm_source;

@@ -1,0 +1,317 @@
+// Copyright 2026 lazyeel (https://github.com/lazyeel)
+// SPDX-License-Identifier: Apache-2.0
+
+//! Same-process gate: generated cold fields, heap assembly and the mixer chain.
+//! The input pre-planter state has a zero heap. Native heaps and CPIMs are
+//! expected-only oracles in a caller-selected private directory.
+
+use perun_adi_core::cold_heap::{assemble_cold_heap, ColdHeapFields, COLD_HEAP_LEN};
+use perun_adi_core::cold_stages::{
+    transform_cold_d4, transform_cold_f8, ColdStageState, COLD_LEN, FRAME_LEN as COLD_FRAME_LEN,
+    INPUT_LEN,
+};
+use perun_adi_core::end_source32a::{transform_source32a, Source32aState};
+use perun_adi_core::end_source32b::{transform_source32b, Source32bState};
+use perun_adi_core::end_source32c::Source32cState;
+use perun_adi_core::end_source60::{transform_source60, Source60State};
+use perun_adi_core::mixer::body_a;
+use perun_adi_core::mixer_genesis::{
+    transform_from_pre_planter, transform_planter, MixerGenesisState, DATA_LEN, DEPOT_LEN,
+    FRAME_LEN as MIXER_FRAME_LEN, HEAP_LEN,
+};
+use perun_adi_core::spim::Spim;
+use perun_adi_core::start_source32c::transform_start_source32c_pass;
+use std::path::{Path, PathBuf};
+
+const SOURCE32_FRAME_LEN: usize = 0x4500;
+const HIGH_LEN: usize = 0x4000;
+const SOURCE32_STATE_LEN: usize = 128 + SOURCE32_FRAME_LEN + HIGH_LEN + DATA_LEN + 0x20 + 0x20;
+const SOURCE60_FRAME_LEN: usize = 0x500;
+const SOURCE60_STATE_LEN: usize = 128 + SOURCE60_FRAME_LEN + HIGH_LEN + DATA_LEN + 0x3c + 0x3c;
+const COLD_STAGE_STATE_LEN: usize = 128 + COLD_FRAME_LEN + COLD_LEN + 8 + INPUT_LEN;
+const MIXER_STATE_LEN: usize = 128 + MIXER_FRAME_LEN + HEAP_LEN + DEPOT_LEN + DATA_LEN;
+
+// External prologue-call scratch outside the measured post-planter initial-read
+// set, matching the established mixer-genesis differential projection.
+const UNMODELLED_PROLOGUE_SCRATCH: &[(usize, usize)] = &[
+    (0xAF8, 6),
+    (0xB08, 0x16),
+    (0xB20, 2),
+    (0xB28, 2),
+    (0x3E58, 6),
+    (0x41E1, 5),
+    (0x43CC, 2),
+    (0x4C08, 4),
+    (0x4C98, 8),
+    (0x4D04, 4),
+    (0x4F98, 4),
+];
+
+fn read(path: &Path) -> Vec<u8> {
+    std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn registers(bytes: &[u8]) -> [u64; 16] {
+    let mut result = [0u64; 16];
+    for (slot, chunk) in result.iter_mut().zip(bytes[..128].as_chunks::<8>().0) {
+        *slot = u64::from_le_bytes(*chunk);
+    }
+    result
+}
+
+struct Parts32 {
+    registers: [u64; 16],
+    frame: Vec<u8>,
+    heap: [u8; HIGH_LEN],
+    data: [u8; DATA_LEN],
+    source: [u8; 0x20],
+    tail: [u8; 0x20],
+}
+
+fn parse32(bytes: &[u8]) -> Parts32 {
+    assert_eq!(bytes.len(), SOURCE32_STATE_LEN);
+    let frame_at = 128;
+    let heap_at = frame_at + SOURCE32_FRAME_LEN;
+    let data_at = heap_at + HIGH_LEN;
+    let source_at = data_at + DATA_LEN;
+    let tail_at = source_at + 0x20;
+    Parts32 {
+        registers: registers(bytes),
+        frame: bytes[frame_at..heap_at].to_vec(),
+        heap: bytes[heap_at..data_at].try_into().unwrap(),
+        data: bytes[data_at..source_at].try_into().unwrap(),
+        source: bytes[source_at..tail_at].try_into().unwrap(),
+        tail: bytes[tail_at..].try_into().unwrap(),
+    }
+}
+
+fn source32a(bytes: &[u8]) -> Source32aState {
+    let parts = parse32(bytes);
+    Source32aState {
+        registers: parts.registers,
+        frame: parts.frame,
+        heap: parts.heap,
+        data: parts.data,
+        source: parts.source,
+        tail: parts.tail,
+    }
+}
+
+fn source32b(bytes: &[u8]) -> Source32bState {
+    let parts = parse32(bytes);
+    Source32bState {
+        registers: parts.registers,
+        frame: parts.frame,
+        heap: parts.heap,
+        data: parts.data,
+        source: parts.source,
+        tail: parts.tail,
+    }
+}
+
+fn source32c(bytes: &[u8]) -> Source32cState {
+    let parts = parse32(bytes);
+    Source32cState {
+        registers: parts.registers,
+        frame: parts.frame,
+        heap: parts.heap,
+        data: parts.data,
+        source: parts.source,
+        tail: parts.tail,
+    }
+}
+
+fn source60(bytes: &[u8]) -> Source60State {
+    assert_eq!(bytes.len(), SOURCE60_STATE_LEN);
+    let frame_at = 128;
+    let heap_at = frame_at + SOURCE60_FRAME_LEN;
+    let data_at = heap_at + HIGH_LEN;
+    let source_at = data_at + DATA_LEN;
+    let tail_at = source_at + 0x3c;
+    Source60State {
+        registers: registers(bytes),
+        frame: bytes[frame_at..heap_at].to_vec(),
+        heap: bytes[heap_at..data_at].try_into().unwrap(),
+        data: bytes[data_at..source_at].try_into().unwrap(),
+        source: bytes[source_at..tail_at].try_into().unwrap(),
+        tail: bytes[tail_at..].try_into().unwrap(),
+    }
+}
+
+fn cold_stage(bytes: &[u8]) -> ColdStageState {
+    assert_eq!(bytes.len(), COLD_STAGE_STATE_LEN);
+    let frame_at = 128;
+    let cold_at = frame_at + COLD_FRAME_LEN;
+    let address_at = cold_at + COLD_LEN;
+    let input_at = address_at + 8;
+    ColdStageState {
+        registers: registers(bytes),
+        frame: bytes[frame_at..cold_at].to_vec(),
+        cold: bytes[cold_at..address_at].try_into().unwrap(),
+        input_address: u64::from_le_bytes(bytes[address_at..input_at].try_into().unwrap()),
+        input: bytes[input_at..].try_into().unwrap(),
+    }
+}
+
+fn mixer_state(bytes: &[u8]) -> MixerGenesisState {
+    assert_eq!(bytes.len(), MIXER_STATE_LEN);
+    let frame_at = 128;
+    let heap_at = frame_at + MIXER_FRAME_LEN;
+    let depot_at = heap_at + HEAP_LEN;
+    let data_at = depot_at + DEPOT_LEN;
+    MixerGenesisState {
+        registers: registers(bytes),
+        frame: bytes[frame_at..heap_at].to_vec(),
+        heap: bytes[heap_at..depot_at].try_into().unwrap(),
+        depot: bytes[depot_at..data_at].try_into().unwrap(),
+        data: bytes[data_at..].try_into().unwrap(),
+    }
+}
+
+fn assert_projected_state(actual: &MixerGenesisState, expected: &MixerGenesisState, label: &str) {
+    assert!(
+        actual.registers == expected.registers
+            && actual.heap == expected.heap
+            && actual.depot == expected.depot
+            && actual.data == expected.data,
+        "{label}: non-frame semantic state diverged"
+    );
+    let unexpected: Vec<usize> = actual
+        .frame
+        .iter()
+        .zip(&expected.frame)
+        .enumerate()
+        .filter_map(|(index, (left, right))| (left != right).then_some(index))
+        .filter(|index| {
+            !UNMODELLED_PROLOGUE_SCRATCH
+                .iter()
+                .any(|(start, length)| (*start..*start + *length).contains(index))
+        })
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "{label}: downstream-visible frame offsets diverged: {unexpected:x?}"
+    );
+}
+
+#[test]
+fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
+    let Some(root) = std::env::var_os("PERUN_COLD_HEAP_CHAIN_DIR").map(PathBuf::from) else {
+        eprintln!("PERUN_COLD_HEAP_CHAIN_DIR unset -- skipping the private cold-heap chain");
+        return;
+    };
+    for case in ["case1", "case2"] {
+        let load = |suffix: &str| read(&root.join(format!("{case}.{suffix}.bin")));
+
+        let mut a = source32a(&load("a"));
+        a.tail = [0; 0x20];
+        let a_output = transform_source32a(&mut a);
+        let mut b = source32b(&load("b"));
+        assert!(
+            a_output == b.source && a_output == b.tail,
+            "{case}: A/B boundary"
+        );
+        b.source = a_output;
+        b.tail = a_output;
+        let b_output = transform_source32b(&mut b);
+
+        let c_bytes = load("c");
+        assert_eq!(c_bytes.len(), 2 * SOURCE32_STATE_LEN);
+        let mut c = source32c(&c_bytes[..SOURCE32_STATE_LEN]);
+        let mut middle = source32c(&c_bytes[SOURCE32_STATE_LEN..]);
+        assert!(
+            b_output == c.source && b_output == c.tail,
+            "{case}: B/C boundary"
+        );
+        c.source = b_output;
+        c.tail = b_output;
+        let first = transform_start_source32c_pass(&mut c);
+        assert!(
+            first == middle.source && first == middle.tail,
+            "{case}: C-pass boundary"
+        );
+        middle.source = first;
+        middle.tail = first;
+        let source32 = transform_start_source32c_pass(&mut middle);
+
+        let mut d4 = cold_stage(&load("d4"));
+        assert!(
+            source32.as_slice() == &d4.cold[0x04..0x24],
+            "{case}: C/D4 boundary"
+        );
+        d4.cold = [0; COLD_LEN];
+        transform_cold_d4(&mut d4);
+        let d4_output: [u8; 0x20] = d4.cold[0x28..0x48].try_into().unwrap();
+
+        let mut source60_state = source60(&load("source60"));
+        source60_state.tail = [0; 0x3c];
+        let source60_output = transform_source60(&mut source60_state);
+
+        let mut f8 = cold_stage(&load("f8"));
+        assert!(
+            d4_output.as_slice() == &f8.cold[0x28..0x48],
+            "{case}: D4/F8 boundary"
+        );
+        assert!(
+            source60_output.as_slice() == &f8.cold[0x48..0x84],
+            "{case}: 60/F8 boundary"
+        );
+        f8.cold = [0; COLD_LEN];
+        transform_cold_f8(&mut f8);
+        let f8_output: [u8; 0x0c] = f8.cold[0x94..0xa0].try_into().unwrap();
+
+        let fields = ColdHeapFields {
+            source32,
+            d4: d4_output,
+            source60: source60_output,
+            f8: f8_output,
+        };
+        let epoch = u32::from_be_bytes(load("epoch").try_into().unwrap());
+        let generated_heap = assemble_cold_heap(&fields, epoch);
+        let expected_heap: [u8; HEAP_LEN] = load("heap").try_into().unwrap();
+        let heap_mismatches: Vec<usize> = (0..HEAP_LEN)
+            .filter(|&index| generated_heap[index] != expected_heap[index])
+            .collect();
+        assert!(
+            heap_mismatches.is_empty(),
+            "{case}: assembled cold heap diverged at {heap_mismatches:x?}"
+        );
+
+        let pre = mixer_state(&load("pre"));
+        assert_eq!(
+            pre.heap, [0; HEAP_LEN],
+            "{case}: captured pre-planter heap was not removed"
+        );
+        let spim_bytes = load("spim");
+        let spim = Spim::parse(&spim_bytes).expect("valid private SPIM");
+        let post = mixer_state(&load("post"));
+        let expected_final = mixer_state(&load("final"));
+
+        let mut planted = pre.clone();
+        planted.heap = generated_heap;
+        transform_planter(&mut planted, &spim);
+        assert_projected_state(&planted, &post, &format!("{case}/generated-heap planter"));
+
+        let mut combined = pre;
+        combined.heap = generated_heap;
+        transform_from_pre_planter(&mut combined, &spim);
+        assert_projected_state(
+            &combined,
+            &expected_final,
+            &format!("{case}/generated-heap pre-to-mixer"),
+        );
+        assert_eq!(&combined.heap[COLD_HEAP_LEN..], &[0; 0x10]);
+
+        let cpim = load("cpim");
+        assert_eq!(cpim.len(), 0x114);
+        let mut mixer = combined.to_mixer_state();
+        let actual = body_a(&mut mixer);
+        assert!(
+            actual.as_slice() == &cpim[0x18..0xb8],
+            "{case}: generated cold heap -> body-A diverged"
+        );
+    }
+    eprintln!(
+        "cold heap: 2 same-process lineages, generated 160-byte heaps, post/final checkpoints, 160/160 body-A bytes"
+    );
+}

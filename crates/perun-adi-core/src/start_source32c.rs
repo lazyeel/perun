@@ -1,0 +1,191 @@
+// Copyright 2026 lazyeel (https://github.com/lazyeel)
+// SPDX-License-Identifier: Apache-2.0
+
+//! Start's two 488-instruction source-32c passes.
+//!
+//! The larger End source-32c block contains later, unrelated work and is not
+//! executed on this path. No bridge, 25th source-60 iteration, Apple image,
+//! capture read or native subprocess is used.
+
+pub use crate::end_source32c::{InvalidSource32cFrame, Source32cState};
+pub use crate::start_source32c_core::transform_start_source32c_pass;
+
+pub const SOURCE32C_LEN: usize = 0x20;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::end_source32b::{transform_source32b, Source32bState};
+    use std::path::{Path, PathBuf};
+
+    const FRAME_LEN: usize = 0x4500;
+    const HEAP_LEN: usize = 0x4000;
+    const DATA_LEN: usize = 0x5000;
+    const STATE_LEN: usize = 128 + FRAME_LEN + HEAP_LEN + DATA_LEN + SOURCE32C_LEN + SOURCE32C_LEN;
+
+    struct Parts {
+        registers: [u64; 16],
+        frame: Vec<u8>,
+        heap: [u8; HEAP_LEN],
+        data: [u8; DATA_LEN],
+        source: [u8; SOURCE32C_LEN],
+        tail: [u8; SOURCE32C_LEN],
+    }
+
+    fn parse(bytes: &[u8]) -> Parts {
+        assert_eq!(bytes.len(), STATE_LEN);
+        let mut registers = [0u64; 16];
+        for (index, slot) in registers.iter_mut().enumerate() {
+            let at = index * 8;
+            *slot = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        }
+        let mut at = 128;
+        let frame = bytes[at..at + FRAME_LEN].to_vec();
+        at += FRAME_LEN;
+        let heap = bytes[at..at + HEAP_LEN].try_into().unwrap();
+        at += HEAP_LEN;
+        let data = bytes[at..at + DATA_LEN].try_into().unwrap();
+        at += DATA_LEN;
+        let source = bytes[at..at + SOURCE32C_LEN].try_into().unwrap();
+        at += SOURCE32C_LEN;
+        let tail = bytes[at..at + SOURCE32C_LEN].try_into().unwrap();
+        Parts {
+            registers,
+            frame,
+            heap,
+            data,
+            source,
+            tail,
+        }
+    }
+
+    fn load_c(
+        root: &Path,
+        case: &str,
+    ) -> (
+        Source32cState,
+        Source32cState,
+        Source32cState,
+        Source32cState,
+    ) {
+        let bytes = std::fs::read(root.join(format!("{case}.bin"))).unwrap();
+        assert_eq!(bytes.len(), 4 * STATE_LEN);
+        let initial = parse(&bytes[..STATE_LEN]);
+        let first = parse(&bytes[STATE_LEN..2 * STATE_LEN]);
+        let middle = parse(&bytes[2 * STATE_LEN..3 * STATE_LEN]);
+        let expected = parse(&bytes[3 * STATE_LEN..]);
+        (
+            Source32cState {
+                registers: initial.registers,
+                frame: initial.frame,
+                heap: initial.heap,
+                data: initial.data,
+                source: initial.source,
+                tail: initial.tail,
+            },
+            Source32cState {
+                registers: first.registers,
+                frame: first.frame,
+                heap: first.heap,
+                data: first.data,
+                source: first.source,
+                tail: first.tail,
+            },
+            Source32cState {
+                registers: middle.registers,
+                frame: middle.frame,
+                heap: middle.heap,
+                data: middle.data,
+                source: middle.source,
+                tail: middle.tail,
+            },
+            Source32cState {
+                registers: expected.registers,
+                frame: expected.frame,
+                heap: expected.heap,
+                data: expected.data,
+                source: expected.source,
+                tail: expected.tail,
+            },
+        )
+    }
+
+    fn load_b(root: &Path, case: &str) -> (Source32bState, [u8; SOURCE32C_LEN]) {
+        let bytes = std::fs::read(root.join(format!("{case}.bin"))).unwrap();
+        assert_eq!(bytes.len(), STATE_LEN + SOURCE32C_LEN);
+        let parts = parse(&bytes[..STATE_LEN]);
+        let expected = bytes[STATE_LEN..].try_into().unwrap();
+        (
+            Source32bState {
+                registers: parts.registers,
+                frame: parts.frame,
+                heap: parts.heap,
+                data: parts.data,
+                source: parts.source,
+                tail: parts.tail,
+            },
+            expected,
+        )
+    }
+
+    #[test]
+    fn start_source32c_matches_full_checkpoints_and_chains_after_b() {
+        let Some(root_b) = std::env::var_os("PERUN_START_SOURCE32B_DIR").map(PathBuf::from) else {
+            eprintln!("PERUN_START_SOURCE32B_DIR unset -- skipping Start source-32c gate");
+            return;
+        };
+        let Some(root_c) = std::env::var_os("PERUN_START_SOURCE32C_DIR").map(PathBuf::from) else {
+            eprintln!("PERUN_START_SOURCE32C_DIR unset -- skipping Start source-32c gate");
+            return;
+        };
+        for case in ["case1", "case2"] {
+            let (mut b, expected_b) = load_b(&root_b, case);
+            let actual_b = transform_source32b(&mut b);
+            assert!(actual_b == expected_b, "{case}: source-32b output mismatch");
+            let (mut c, first_c, middle_c, expected_c) = load_c(&root_c, case);
+            assert!(
+                actual_b == c.source && actual_b == c.tail,
+                "{case}: B/C input boundary"
+            );
+
+            let first = transform_start_source32c_pass(&mut c);
+            assert!(first == first_c.tail, "{case}: first-pass output mismatch");
+            assert!(
+                c.registers == first_c.registers,
+                "{case}: first-pass GP mismatch"
+            );
+            assert!(
+                c.frame == first_c.frame,
+                "{case}: first-pass frame mismatch"
+            );
+            assert!(c.heap == first_c.heap, "{case}: first-pass heap mismatch");
+            assert!(c.data == first_c.data, "{case}: first-pass RW mismatch");
+            assert!(c.tail == first_c.tail, "{case}: first-pass tail mismatch");
+
+            let mut c = middle_c;
+            let second = transform_start_source32c_pass(&mut c);
+            assert!(
+                second == expected_c.tail,
+                "{case}: second-pass output mismatch"
+            );
+            assert!(
+                c.registers == expected_c.registers,
+                "{case}: second-pass GP mismatch"
+            );
+            assert!(
+                c.frame == expected_c.frame,
+                "{case}: second-pass frame mismatch"
+            );
+            assert!(
+                c.heap == expected_c.heap,
+                "{case}: second-pass heap mismatch"
+            );
+            assert!(c.data == expected_c.data, "{case}: second-pass RW mismatch");
+            assert!(
+                c.tail == expected_c.tail,
+                "{case}: second-pass tail mismatch"
+            );
+        }
+        eprintln!("Start source32c: B -> two 488-instruction passes on 2 lineages");
+    }
+}

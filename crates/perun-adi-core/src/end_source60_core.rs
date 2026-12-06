@@ -245,6 +245,19 @@ pub fn transform_source60(state: &mut Source60State) -> [u8; OUTPUT_LEN] {
         .expect("60-byte End source-60 output")
 }
 
+/// Execute 23 full source circuits and the 24th measured store only.
+pub fn transform_source24(state: &mut Source60State) -> [u8; 0x18] {
+    let mut core = Source60Core::new(state);
+    for _ in 0..23 {
+        block_core(&mut core);
+    }
+    last_core(&mut core);
+    core.finish(state);
+    state.tail[..0x18]
+        .try_into()
+        .expect("24-byte Start source-24 output")
+}
+
 #[allow(clippy::all, unused_parens)]
 fn block_core(s: &mut Source60Core) {
     // 0xcddf5: mov byte ptr [r11 + rcx], al
