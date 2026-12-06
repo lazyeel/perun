@@ -12,10 +12,13 @@ const DATA_ADDRESS: u64 = 0x7ffff77fb000;
 const SOURCE_ADDRESS: u64 = 0x7ffff78a9380;
 const PTM_ADDRESS: u64 = 0x55555555e828;
 pub const FRAME_LEN: usize = 0xc00;
-pub const PTM_LEN: usize = 0x170;
+pub const PTM_LEN: usize = 0x180;
 pub const OUTPUT_LEN: usize = 384;
+pub const TAIL_LEN: usize = 16;
+pub const DIRECT_TAIL_LEN: usize = 4;
 pub const RW_WORD_COUNT: usize = 10;
 pub const FULL_ROUNDS: usize = 23;
+pub const DIRECT_FULL_ROUNDS: usize = 24;
 const RW_OFFSETS: [u64; RW_WORD_COUNT] = [
     0x2110, 0x2488, 0x25b8, 0x27b0, 0x2828, 0x2a50, 0x2b00, 0x2c00, 0x2c40, 0x2f68,
 ];
@@ -30,6 +33,8 @@ pub struct WarmSourceState {
     pub ptm: [u8; PTM_LEN],
     /// Write-only workspace. Native reads no initial byte and overwrites all 384.
     pub source: [u8; OUTPUT_LEN],
+    /// Following scratch block; only its first four bytes enter the direct window.
+    pub tail: [u8; TAIL_LEN],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +64,7 @@ impl WarmSourceState {
             rw,
             ptm,
             source: [0; OUTPUT_LEN],
+            tail: [0; TAIL_LEN],
         })
     }
 }
@@ -92,6 +98,7 @@ struct WarmSourceCore {
     rw: [u64; RW_WORD_COUNT],
     ptm: [u8; PTM_LEN],
     source: [u8; OUTPUT_LEN],
+    tail: [u8; TAIL_LEN],
 }
 
 impl WarmSourceCore {
@@ -123,6 +130,7 @@ impl WarmSourceCore {
             rw: state.rw,
             ptm: state.ptm,
             source: state.source,
+            tail: state.tail,
         }
     }
 
@@ -134,6 +142,7 @@ impl WarmSourceCore {
         ];
         state.frame = self.frame;
         state.source = self.source;
+        state.tail = self.tail;
     }
 
     fn read8(&self, address: u64) -> u8 {
@@ -180,6 +189,12 @@ impl WarmSourceCore {
         {
             let offset = (address - SOURCE_ADDRESS) as usize;
             self.source[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
+            return;
+        }
+        let tail = SOURCE_ADDRESS + OUTPUT_LEN as u64;
+        if address >= tail && address + size as u64 <= tail + TAIL_LEN as u64 {
+            let offset = (address - tail) as usize;
+            self.tail[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
             return;
         }
         panic!(
@@ -240,7 +255,7 @@ fn alu_rol(bits: u32, a: u64, b: u64) -> u64 {
     ((value << count) | (value >> ((bits - count) % bits))) & mask(bits)
 }
 
-/// Generate all 384 bytes, stopping immediately after the measured final store.
+/// Generate all 384 source bytes, stopping immediately after the measured final store.
 pub fn generate_warm_source(state: &mut WarmSourceState) -> [u8; OUTPUT_LEN] {
     let mut core = WarmSourceCore::new(state);
     for _ in 0..FULL_ROUNDS {
@@ -249,6 +264,20 @@ pub fn generate_warm_source(state: &mut WarmSourceState) -> [u8; OUTPUT_LEN] {
     final_core(&mut core);
     core.finish(state);
     state.source
+}
+
+/// Generate the warm direct-copy window, stopping after the last required tail store.
+pub fn generate_warm_direct_copy(state: &mut WarmSourceState) -> [u8; OUTPUT_LEN] {
+    let mut core = WarmSourceCore::new(state);
+    for _ in 0..DIRECT_FULL_ROUNDS {
+        round_core(&mut core);
+    }
+    direct_prefix_core(&mut core);
+    core.finish(state);
+    let mut output = [0u8; OUTPUT_LEN];
+    output[..OUTPUT_LEN - DIRECT_TAIL_LEN].copy_from_slice(&state.source[DIRECT_TAIL_LEN..]);
+    output[OUTPUT_LEN - DIRECT_TAIL_LEN..].copy_from_slice(&state.tail[..DIRECT_TAIL_LEN]);
+    output
 }
 
 #[cfg(test)]
@@ -262,6 +291,13 @@ pub(crate) fn round_for_test(state: &mut WarmSourceState) {
 pub(crate) fn final_round_for_test(state: &mut WarmSourceState) {
     let mut core = WarmSourceCore::new(state);
     final_core(&mut core);
+    core.finish(state);
+}
+
+#[cfg(test)]
+pub(crate) fn direct_prefix_for_test(state: &mut WarmSourceState) {
+    let mut core = WarmSourceCore::new(state);
+    direct_prefix_core(&mut core);
     core.finish(state);
 }
 
@@ -292,6 +328,11 @@ fn round_core(s: &mut WarmSourceCore) {
 fn final_core(s: &mut WarmSourceCore) {
     final_chunk_000(s);
     final_chunk_001(s);
+}
+
+#[allow(clippy::all, unused_parens)]
+fn direct_prefix_core(s: &mut WarmSourceCore) {
+    direct_chunk_000(s);
 }
 #[allow(clippy::all, unused_parens)]
 fn round_chunk_000(s: &mut WarmSourceCore) {
@@ -81322,6 +81363,3878 @@ fn final_chunk_001(s: &mut WarmSourceCore) {
     {
         let _v = (s.regs.rax & 0xff) & mask(8);
         let _addr = (s.regs.r12).wrapping_add(s.regs.rcx);
+        s.store(_addr, 1, _v);
+    }
+}
+#[allow(clippy::all, unused_parens)]
+fn direct_chunk_000(s: &mut WarmSourceCore) {
+    // 0xf9fab: mov byte ptr [r12 + rax - 0x12eaf68a], dl
+    s.site = 0xf9fab;
+    {
+        let _v = (s.regs.rdx & 0xff) & mask(8);
+        let _addr = ((s.regs.r12).wrapping_add(s.regs.rax)).wrapping_add(0xffffffffed150976u64);
+        s.store(_addr, 1, _v);
+    }
+    // 0xf9fb3: lea r8d, [r11 + r8*2]
+    s.site = 0xf9fb3;
+    {
+        let _v = ((s.regs.r11).wrapping_add((s.regs.r8).wrapping_mul(2))) & mask(32);
+        s.regs.r8 = (_v as u32) as u64;
+    }
+    // 0xf9fb7: lea r10d, [r10 + rbx*2]
+    s.site = 0xf9fb7;
+    {
+        let _v = ((s.regs.r10).wrapping_add((s.regs.rbx).wrapping_mul(2))) & mask(32);
+        s.regs.r10 = (_v as u32) as u64;
+    }
+    // 0xf9fbb: add r10d, 0xbf53bff8
+    s.site = 0xf9fbb;
+    {
+        let _a = (s.regs.r10 & 0xffffffff);
+        let _b = 0xbf53bff8u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.r10 = (_v as u32) as u64;
+    }
+    // 0xf9fc2: sub esi, r13d
+    s.site = 0xf9fc2;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = (s.regs.r13 & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xf9fc5: sub esi, ecx
+    s.site = 0xf9fc5;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xf9fc7: lea ecx, [rsi + rsi]
+    s.site = 0xf9fc7;
+    {
+        let _v = ((s.regs.rsi).wrapping_add(s.regs.rsi)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xf9fca: add ecx, 0x227e41a0
+    s.site = 0xf9fca;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x227e41a0u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xf9fd0: mov eax, esi
+    s.site = 0xf9fd0;
+    {
+        let _v = (s.regs.rsi & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xf9fd2: add eax, 0x113f20d0
+    s.site = 0xf9fd2;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x113f20d0u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xf9fd7: and ecx, 0xb0834042
+    s.site = 0xf9fd7;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0xb0834042u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xf9fdd: sub eax, ecx
+    s.site = 0xf9fdd;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xf9fdf: lea ecx, [r8 + r8]
+    s.site = 0xf9fdf;
+    {
+        let _v = ((s.regs.r8).wrapping_add(s.regs.r8)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xf9fe3: add cl, 0x12
+    s.site = 0xf9fe3;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x12u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xf9fe6: and cl, 0x74
+    s.site = 0xf9fe6;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x74u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xf9fe9: sub r8b, cl
+    s.site = 0xf9fe9;
+    {
+        let _a = (s.regs.r8 & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.r8 = (s.regs.r8 & !0xffu64) | (_v & 0xff);
+    }
+    // 0xf9fec: mov r11, qword ptr [rbp - 0x140]
+    s.site = 0xf9fec;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffec0u64), 8)) & mask(64);
+        s.regs.r11 = _v;
+    }
+    // 0xf9ff3: movzx edx, byte ptr [r11 + r9 - 0x20e3cc1b]
+    s.site = 0xf9ff3;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.r9)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xf9ffc: or r9b, 0x21
+    s.site = 0xf9ffc;
+    {
+        let _a = (s.regs.r9 & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.r9 = (s.regs.r9 & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa000: sub dl, r9b
+    s.site = 0xfa000;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.r9 & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa003: add r8b, 0x43
+    s.site = 0xfa003;
+    {
+        let _a = (s.regs.r8 & 0xff);
+        let _b = 0x43u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.r8 = (s.regs.r8 & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa007: xor dl, r8b
+    s.site = 0xfa007;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.r8 & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa00a: xor dl, 0x3a
+    s.site = 0xfa00a;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x3au64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa00d: lea ecx, [rdx + rdx]
+    s.site = 0xfa00d;
+    {
+        let _v = ((s.regs.rdx).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa010: and cl, 0x92
+    s.site = 0xfa010;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x92u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa013: sub dl, cl
+    s.site = 0xfa013;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa015: add eax, 0x5841a021
+    s.site = 0xfa015;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x5841a021u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa01a: lea ecx, [rax + rax]
+    s.site = 0xfa01a;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa01d: and ecx, 0x118
+    s.site = 0xfa01d;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x118u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa023: movzx esi, al
+    s.site = 0xfa023;
+    {
+        let _v = (s.regs.rax & 0xff) & mask(32);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa026: sub esi, ecx
+    s.site = 0xfa026;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa028: add dl, 0x49
+    s.site = 0xfa028;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x49u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa02b: add esi, 0xb46c628c
+    s.site = 0xfa02b;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = 0xb46c628cu64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa031: mov ecx, 0xb46c6200
+    s.site = 0xfa031;
+    {
+        let _v = (0xb46c6200u64) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa036: xor rcx, rsi
+    s.site = 0xfa036;
+    {
+        let _a = s.regs.rcx;
+        let _b = s.regs.rsi;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa039: cmp r10d, 0x3e503b77
+    s.site = 0xfa039;
+    {
+        let _a = (s.regs.r10 & 0xffffffff);
+        let _b = 0x3e503b77u64;
+        s.zf = alu_sub(32, _a, _b) == 0;
+        s.cf = (_a & mask(32)) < (_b & mask(32));
+    }
+    // 0xfa040: mov edi, 0
+    s.site = 0xfa040;
+    {
+        let _v = (0x0u64) & mask(32);
+        s.regs.rdi = (_v as u32) as u64;
+    }
+    // 0xfa045: movabs rbx, 0x100000000
+    s.site = 0xfa045;
+    {
+        let _v = (0x100000000u64) & mask(64);
+        s.regs.rbx = _v;
+    }
+    // 0xfa04f: cmovb rdi, rbx
+    s.site = 0xfa04f;
+    {
+        if s.cf {
+            let _v = s.regs.rbx;
+            s.regs.rdi = _v;
+        }
+    }
+    // 0xfa053: add rdi, r10
+    s.site = 0xfa053;
+    {
+        let _a = s.regs.rdi;
+        let _b = s.regs.r10;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rdi = _v;
+    }
+    // 0xfa056: xor dl, 0xc8
+    s.site = 0xfa056;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0xc8u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa059: mov byte ptr [r12 + rdi - 0x3e503b77], dl
+    s.site = 0xfa059;
+    {
+        let _v = (s.regs.rdx & 0xff) & mask(8);
+        let _addr = ((s.regs.r12).wrapping_add(s.regs.rdi)).wrapping_add(0xffffffffc1afc489u64);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa061: mov edx, eax
+    s.site = 0xfa061;
+    {
+        let _v = (s.regs.rax & 0xffffffff) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa063: xor edx, 0x5841a05b
+    s.site = 0xfa063;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x5841a05bu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa069: xor eax, 0x5841a021
+    s.site = 0xfa069;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x5841a021u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa06e: add eax, edx
+    s.site = 0xfa06e;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = (s.regs.rdx & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa070: lea edx, [rax + rax]
+    s.site = 0xfa070;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa073: and edx, 0x50
+    s.site = 0xfa073;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x50u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa076: sub eax, edx
+    s.site = 0xfa076;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = (s.regs.rdx & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa078: movzx ecx, byte ptr [r11 + rcx - 0x20e3cc1b]
+    s.site = 0xfa078;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rcx)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa081: mov rbx, r11
+    s.site = 0xfa081;
+    {
+        let _v = (s.regs.r11) & mask(64);
+        s.regs.rbx = _v;
+    }
+    // 0xfa084: or sil, 0x21
+    s.site = 0xfa084;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa088: sub cl, sil
+    s.site = 0xfa088;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = (s.regs.rsi & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa08b: add al, 0xa8
+    s.site = 0xfa08b;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0xa8u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa08d: mov edx, eax
+    s.site = 0xfa08d;
+    {
+        let _v = (s.regs.rax & 0xffffffff) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa08f: xor dl, 0x77
+    s.site = 0xfa08f;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x77u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa092: lea esi, [rax + rax]
+    s.site = 0xfa092;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa095: and sil, 0xbe
+    s.site = 0xfa095;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0xbeu64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa099: xor sil, 0x10
+    s.site = 0xfa099;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0x10u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa09d: add sil, dl
+    s.site = 0xfa09d;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_add(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0a0: mov dl, 0x3e
+    s.site = 0xfa0a0;
+    {
+        let _v = (0x3eu64) & mask(8);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0a2: lea edi, [rsi + rsi]
+    s.site = 0xfa0a2;
+    {
+        let _v = ((s.regs.rsi).wrapping_add(s.regs.rsi)) & mask(32);
+        s.regs.rdi = (_v as u32) as u64;
+    }
+    // 0xfa0a5: sub dl, dil
+    s.site = 0xfa0a5;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rdi & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0a8: and dl, 0x2e
+    s.site = 0xfa0a8;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x2eu64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0ab: add dl, sil
+    s.site = 0xfa0ab;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rsi & 0xff);
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0ae: mov sil, 0xf6
+    s.site = 0xfa0ae;
+    {
+        let _v = (0xf6u64) & mask(8);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0b1: sub sil, dl
+    s.site = 0xfa0b1;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0b4: xor sil, al
+    s.site = 0xfa0b4;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0b7: xor al, cl
+    s.site = 0xfa0b7;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0b9: xor al, 0xa8
+    s.site = 0xfa0b9;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0xa8u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0bb: lea edx, [rax + rax]
+    s.site = 0xfa0bb;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa0be: and dl, 0x12
+    s.site = 0xfa0be;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x12u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0c1: sub al, dl
+    s.site = 0xfa0c1;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0c3: add al, 9
+    s.site = 0xfa0c3;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x9u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0c5: xor al, 9
+    s.site = 0xfa0c5;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x9u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0c7: mov edx, ecx
+    s.site = 0xfa0c7;
+    {
+        let _v = (s.regs.rcx & 0xffffffff) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa0c9: sub dl, al
+    s.site = 0xfa0c9;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0cb: lea eax, [rdx + rdx]
+    s.site = 0xfa0cb;
+    {
+        let _v = ((s.regs.rdx).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa0ce: and al, 0xf6
+    s.site = 0xfa0ce;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0xf6u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0d0: sub dl, al
+    s.site = 0xfa0d0;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0d2: add dl, 0x7b
+    s.site = 0xfa0d2;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x7bu64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0d5: xor sil, dl
+    s.site = 0xfa0d5;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0d8: xor sil, 0xc4
+    s.site = 0xfa0d8;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0xc4u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0dc: add sil, cl
+    s.site = 0xfa0dc;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_add(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0df: lea eax, [rsi + rsi]
+    s.site = 0xfa0df;
+    {
+        let _v = ((s.regs.rsi).wrapping_add(s.regs.rsi)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa0e2: and al, 0xd8
+    s.site = 0xfa0e2;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0xd8u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0e4: sub sil, al
+    s.site = 0xfa0e4;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0e7: add sil, 0x6c
+    s.site = 0xfa0e7;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0x6cu64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa0eb: xor sil, 0xb3
+    s.site = 0xfa0eb;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0xb3u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa0ef: mov rax, qword ptr [rbp - 0x7d0]
+    s.site = 0xfa0ef;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffff830u64), 8)) & mask(64);
+        s.regs.rax = _v;
+    }
+    // 0xfa0f6: mov byte ptr [r12 + rax], sil
+    s.site = 0xfa0f6;
+    {
+        let _v = (s.regs.rsi & 0xff) & mask(8);
+        let _addr = (s.regs.r12).wrapping_add(s.regs.rax);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa0fa: mov eax, r14d
+    s.site = 0xfa0fa;
+    {
+        let _v = (s.regs.r14 & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa0fd: xor eax, 0xb0
+    s.site = 0xfa0fd;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xb0u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa102: mov rcx, r14
+    s.site = 0xfa102;
+    {
+        let _v = (s.regs.r14) & mask(64);
+        s.regs.rcx = _v;
+    }
+    // 0xfa105: xor r14d, 0xca
+    s.site = 0xfa105;
+    {
+        let _a = (s.regs.r14 & 0xffffffff);
+        let _b = 0xcau64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa10c: add r14d, eax
+    s.site = 0xfa10c;
+    {
+        let _a = (s.regs.r14 & 0xffffffff);
+        let _b = (s.regs.rax & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.r14 = (_v as u32) as u64;
+    }
+    // 0xfa10f: mov eax, r14d
+    s.site = 0xfa10f;
+    {
+        let _v = (s.regs.r14 & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa112: xor eax, 0xfe
+    s.site = 0xfa112;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xfeu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa117: and r14d, 0x7e
+    s.site = 0xfa117;
+    {
+        let _a = (s.regs.r14 & 0xffffffff);
+        let _b = 0x7eu64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.r14 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa11b: lea eax, [rax + r14*2]
+    s.site = 0xfa11b;
+    {
+        let _v = ((s.regs.rax).wrapping_add((s.regs.r14).wrapping_mul(2))) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa11f: lea edx, [rax + rax]
+    s.site = 0xfa11f;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa122: add dl, 4
+    s.site = 0xfa122;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x4u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa125: and dl, 0x78
+    s.site = 0xfa125;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x78u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa128: sub al, dl
+    s.site = 0xfa128;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa12a: xor rcx, 0x1d
+    s.site = 0xfa12a;
+    {
+        let _a = s.regs.rcx;
+        let _b = 0x1du64;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa12e: movzx edx, byte ptr [r11 + rcx - 0x20e3cc1b]
+    s.site = 0xfa12e;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rcx)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa137: or cl, 0x21
+    s.site = 0xfa137;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa13a: sub dl, cl
+    s.site = 0xfa13a;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa13c: add al, 0x3e
+    s.site = 0xfa13c;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x3eu64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa13e: xor dl, al
+    s.site = 0xfa13e;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa140: xor dl, 0x3c
+    s.site = 0xfa140;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x3cu64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa143: lea eax, [rdx + rdx]
+    s.site = 0xfa143;
+    {
+        let _v = ((s.regs.rdx).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa146: and al, 0xf4
+    s.site = 0xfa146;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0xf4u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa148: sub dl, al
+    s.site = 0xfa148;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa14a: add dl, 0x7a
+    s.site = 0xfa14a;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x7au64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa14d: xor dl, 0x8a
+    s.site = 0xfa14d;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x8au64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa150: mov rax, qword ptr [rbp - 0x7e0]
+    s.site = 0xfa150;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffff820u64), 8)) & mask(64);
+        s.regs.rax = _v;
+    }
+    // 0xfa157: mov byte ptr [r12 + rax], dl
+    s.site = 0xfa157;
+    {
+        let _v = (s.regs.rdx & 0xff) & mask(8);
+        let _addr = (s.regs.r12).wrapping_add(s.regs.rax);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa15b: mov rdi, qword ptr [rbp - 0x148]
+    s.site = 0xfa15b;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffeb8u64), 8)) & mask(64);
+        s.regs.rdi = _v;
+    }
+    // 0xfa162: movzx eax, dil
+    s.site = 0xfa162;
+    {
+        let _v = (s.regs.rdi & 0xff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa166: xor eax, 0xbf
+    s.site = 0xfa166;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xbfu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa16b: lea ecx, [rax + rax]
+    s.site = 0xfa16b;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa16e: and ecx, 0x168
+    s.site = 0xfa16e;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x168u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa174: neg ecx
+    s.site = 0xfa174;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _v = alu_sub(32, 0, _a);
+        s.zf = _v == 0;
+        s.cf = (_a & mask(32)) != 0;
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa176: lea eax, [rax + rcx]
+    s.site = 0xfa176;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rcx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa179: add eax, 0x21325cb4
+    s.site = 0xfa179;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x21325cb4u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa17e: mov rdx, qword ptr [rbp - 0x30]
+    s.site = 0xfa17e;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xffffffffffffffd0u64), 8)) & mask(64);
+        s.regs.rdx = _v;
+    }
+    // 0xfa182: mov ecx, edx
+    s.site = 0xfa182;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa184: xor ecx, 0x4f29efc5
+    s.site = 0xfa184;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x4f29efc5u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa18a: xor edx, 0x4f29efbf
+    s.site = 0xfa18a;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x4f29efbfu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa190: add edx, ecx
+    s.site = 0xfa190;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa192: mov ecx, edx
+    s.site = 0xfa192;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa194: xor ecx, 0xfd
+    s.site = 0xfa194;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0xfdu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa19a: and edx, 0x7d
+    s.site = 0xfa19a;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x7du64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa19d: lea ecx, [rcx + rdx*2]
+    s.site = 0xfa19d;
+    {
+        let _v = ((s.regs.rcx).wrapping_add((s.regs.rdx).wrapping_mul(2))) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa1a0: lea edx, [rcx + rcx]
+    s.site = 0xfa1a0;
+    {
+        let _v = ((s.regs.rcx).wrapping_add(s.regs.rcx)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa1a3: add dl, 6
+    s.site = 0xfa1a3;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x6u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa1a6: and dl, 0xee
+    s.site = 0xfa1a6;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0xeeu64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa1a9: sub cl, dl
+    s.site = 0xfa1a9;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa1ab: xor rax, 0x21325c24
+    s.site = 0xfa1ab;
+    {
+        let _a = s.regs.rax;
+        let _b = 0x21325c24u64;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa1b1: movzx edx, byte ptr [r11 + rax - 0x20e3cc1b]
+    s.site = 0xfa1b1;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rax)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa1ba: or al, 0x21
+    s.site = 0xfa1ba;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa1bc: sub dl, al
+    s.site = 0xfa1bc;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa1be: add cl, 0x7a
+    s.site = 0xfa1be;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x7au64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa1c1: xor dl, cl
+    s.site = 0xfa1c1;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa1c3: xor dl, 0x77
+    s.site = 0xfa1c3;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x77u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa1c6: lea eax, [rdx + rdx]
+    s.site = 0xfa1c6;
+    {
+        let _v = ((s.regs.rdx).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa1c9: and al, 0x20
+    s.site = 0xfa1c9;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x20u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa1cb: sub dl, al
+    s.site = 0xfa1cb;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa1cd: add dl, 0x10
+    s.site = 0xfa1cd;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x10u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa1d0: xor dl, 0x6a
+    s.site = 0xfa1d0;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x6au64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa1d3: mov rax, qword ptr [rbp - 0x7f0]
+    s.site = 0xfa1d3;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffff810u64), 8)) & mask(64);
+        s.regs.rax = _v;
+    }
+    // 0xfa1da: mov byte ptr [r12 + rax], dl
+    s.site = 0xfa1da;
+    {
+        let _v = (s.regs.rdx & 0xff) & mask(8);
+        let _addr = (s.regs.r12).wrapping_add(s.regs.rax);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa1de: mov ecx, dword ptr [rbp - 0x118]
+    s.site = 0xfa1de;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffee8u64), 4)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa1e4: movzx eax, cl
+    s.site = 0xfa1e4;
+    {
+        let _v = (s.regs.rcx & 0xff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa1e7: add ecx, ecx
+    s.site = 0xfa1e7;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa1e9: and ecx, 0x10a
+    s.site = 0xfa1e9;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x10au64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa1ef: sub eax, ecx
+    s.site = 0xfa1ef;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa1f1: add eax, 0xead7fc85
+    s.site = 0xfa1f1;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xead7fc85u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa1f6: mov ecx, 0xead7fc5e
+    s.site = 0xfa1f6;
+    {
+        let _v = (0xead7fc5eu64) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa1fb: xor rcx, rax
+    s.site = 0xfa1fb;
+    {
+        let _a = s.regs.rcx;
+        let _b = s.regs.rax;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa1fe: mov eax, r15d
+    s.site = 0xfa1fe;
+    {
+        let _v = (s.regs.r15 & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa201: xor eax, 0x8a805
+    s.site = 0xfa201;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x8a805u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa206: xor r15d, 0x8a87f
+    s.site = 0xfa206;
+    {
+        let _a = (s.regs.r15 & 0xffffffff);
+        let _b = 0x8a87fu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.r15 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa20d: add r15d, eax
+    s.site = 0xfa20d;
+    {
+        let _a = (s.regs.r15 & 0xffffffff);
+        let _b = (s.regs.rax & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.r15 = (_v as u32) as u64;
+    }
+    // 0xfa210: mov eax, r15d
+    s.site = 0xfa210;
+    {
+        let _v = (s.regs.r15 & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa213: xor eax, 0xfe
+    s.site = 0xfa213;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xfeu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa218: and r15d, 0x7e
+    s.site = 0xfa218;
+    {
+        let _a = (s.regs.r15 & 0xffffffff);
+        let _b = 0x7eu64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.r15 = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa21c: lea edx, [rax + r15*2]
+    s.site = 0xfa21c;
+    {
+        let _v = ((s.regs.rax).wrapping_add((s.regs.r15).wrapping_mul(2))) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa220: lea eax, [rdx + rdx]
+    s.site = 0xfa220;
+    {
+        let _v = ((s.regs.rdx).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa223: add al, 4
+    s.site = 0xfa223;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x4u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa225: and al, 0x8c
+    s.site = 0xfa225;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x8cu64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa227: sub dl, al
+    s.site = 0xfa227;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa229: movzx eax, byte ptr [r11 + rcx - 0x20e3cc1b]
+    s.site = 0xfa229;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rcx)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa232: or cl, 0x21
+    s.site = 0xfa232;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa235: sub al, cl
+    s.site = 0xfa235;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa237: add dl, 0x48
+    s.site = 0xfa237;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x48u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa23a: xor al, dl
+    s.site = 0xfa23a;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa23c: xor al, 0x46
+    s.site = 0xfa23c;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x46u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa23e: lea ecx, [rax + rax]
+    s.site = 0xfa23e;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa241: and cl, 0x36
+    s.site = 0xfa241;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x36u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa244: sub al, cl
+    s.site = 0xfa244;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa246: mov rcx, qword ptr [rbp - 0x7f8]
+    s.site = 0xfa246;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffff808u64), 8)) & mask(64);
+        s.regs.rcx = _v;
+    }
+    // 0xfa24d: mov dword ptr [rbp - 0x2fc], ecx
+    s.site = 0xfa24d;
+    {
+        let _v = (s.regs.rcx & 0xffffffff) & mask(32);
+        let _addr = (s.regs.rbp).wrapping_add(0xfffffffffffffd04u64);
+        s.store(_addr, 4, _v);
+    }
+    // 0xfa253: add al, 0x1b
+    s.site = 0xfa253;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x1bu64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa255: xor al, 0xd1
+    s.site = 0xfa255;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0xd1u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa257: mov rcx, qword ptr [rbp - 0x540]
+    s.site = 0xfa257;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffac0u64), 8)) & mask(64);
+        s.regs.rcx = _v;
+    }
+    // 0xfa25e: mov byte ptr [r12 + rcx], al
+    s.site = 0xfa25e;
+    {
+        let _v = (s.regs.rax & 0xff) & mask(8);
+        let _addr = (s.regs.r12).wrapping_add(s.regs.rcx);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa262: mov rcx, qword ptr [rbp - 0x158]
+    s.site = 0xfa262;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffea8u64), 8)) & mask(64);
+        s.regs.rcx = _v;
+    }
+    // 0xfa269: mov eax, ecx
+    s.site = 0xfa269;
+    {
+        let _v = (s.regs.rcx & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa26b: xor eax, 0x7c4ba0a3
+    s.site = 0xfa26b;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x7c4ba0a3u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa270: xor ecx, 0x7c4ba0d9
+    s.site = 0xfa270;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x7c4ba0d9u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa276: add ecx, eax
+    s.site = 0xfa276;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = (s.regs.rax & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa278: mov eax, ecx
+    s.site = 0xfa278;
+    {
+        let _v = (s.regs.rcx & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa27a: xor eax, 0xba
+    s.site = 0xfa27a;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xbau64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa27f: and ecx, 0x3a
+    s.site = 0xfa27f;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x3au64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa282: lea ecx, [rax + rcx*2]
+    s.site = 0xfa282;
+    {
+        let _v = ((s.regs.rax).wrapping_add((s.regs.rcx).wrapping_mul(2))) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa285: movzx eax, byte ptr [rbp - 0xf8]
+    s.site = 0xfa285;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xffffffffffffff08u64), 1)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa28c: xor eax, 0x3a
+    s.site = 0xfa28c;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x3au64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa28f: lea edx, [rax + rax]
+    s.site = 0xfa28f;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa292: and edx, 0xffffffca
+    s.site = 0xfa292;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0xffffffcau64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa295: neg edx
+    s.site = 0xfa295;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _v = alu_sub(32, 0, _a);
+        s.zf = _v == 0;
+        s.cf = (_a & mask(32)) != 0;
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa297: lea edx, [rax + rdx]
+    s.site = 0xfa297;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa29a: add edx, 0x6117b6e5
+    s.site = 0xfa29a;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x6117b6e5u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa2a0: lea eax, [rcx + rcx]
+    s.site = 0xfa2a0;
+    {
+        let _v = ((s.regs.rcx).wrapping_add(s.regs.rcx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa2a3: add al, 0xc
+    s.site = 0xfa2a3;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0xcu64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa2a5: and al, 0x5e
+    s.site = 0xfa2a5;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x5eu64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2a7: sub cl, al
+    s.site = 0xfa2a7;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa2a9: xor rdx, 0x6117b6c4
+    s.site = 0xfa2a9;
+    {
+        let _a = s.regs.rdx;
+        let _b = 0x6117b6c4u64;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2b0: movzx eax, byte ptr [r11 + rdx - 0x20e3cc1b]
+    s.site = 0xfa2b0;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rdx)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa2b9: or dl, 0x21
+    s.site = 0xfa2b9;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2bc: sub al, dl
+    s.site = 0xfa2bc;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa2be: add cl, 0x75
+    s.site = 0xfa2be;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x75u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa2c1: xor al, cl
+    s.site = 0xfa2c1;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2c3: xor al, 0x2f
+    s.site = 0xfa2c3;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x2fu64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2c5: lea ecx, [rax + rax]
+    s.site = 0xfa2c5;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa2c8: and cl, 0xaa
+    s.site = 0xfa2c8;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0xaau64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2cb: sub al, cl
+    s.site = 0xfa2cb;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa2cd: add al, 0x55
+    s.site = 0xfa2cd;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x55u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa2cf: xor al, 0x6b
+    s.site = 0xfa2cf;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x6bu64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2d1: mov rcx, qword ptr [rbp - 0x708]
+    s.site = 0xfa2d1;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffff8f8u64), 8)) & mask(64);
+        s.regs.rcx = _v;
+    }
+    // 0xfa2d8: mov byte ptr [r12 + rcx], al
+    s.site = 0xfa2d8;
+    {
+        let _v = (s.regs.rax & 0xff) & mask(8);
+        let _addr = (s.regs.r12).wrapping_add(s.regs.rcx);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa2dc: mov edx, dword ptr [rbp - 0x128]
+    s.site = 0xfa2dc;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffed8u64), 4)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa2e2: mov eax, edx
+    s.site = 0xfa2e2;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa2e4: xor eax, 0x3ee5
+    s.site = 0xfa2e4;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x3ee5u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2e9: mov ecx, edx
+    s.site = 0xfa2e9;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa2eb: xor ecx, 0x3e9f
+    s.site = 0xfa2eb;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x3e9fu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2f1: add ecx, eax
+    s.site = 0xfa2f1;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = (s.regs.rax & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa2f3: mov eax, ecx
+    s.site = 0xfa2f3;
+    {
+        let _v = (s.regs.rcx & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa2f5: xor eax, 0x95
+    s.site = 0xfa2f5;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x95u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2fa: and ecx, 0x15
+    s.site = 0xfa2fa;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x15u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa2fd: lea ecx, [rax + rcx*2]
+    s.site = 0xfa2fd;
+    {
+        let _v = ((s.regs.rax).wrapping_add((s.regs.rcx).wrapping_mul(2))) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa300: movzx eax, dl
+    s.site = 0xfa300;
+    {
+        let _v = (s.regs.rdx & 0xff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa303: xor eax, 0xd3
+    s.site = 0xfa303;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xd3u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa308: lea edx, [rax + rax]
+    s.site = 0xfa308;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa30b: and edx, 0x68
+    s.site = 0xfa30b;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x68u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa30e: neg edx
+    s.site = 0xfa30e;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _v = alu_sub(32, 0, _a);
+        s.zf = _v == 0;
+        s.cf = (_a & mask(32)) != 0;
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa310: lea eax, [rax + rdx]
+    s.site = 0xfa310;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa313: add eax, 0x89b2fc34
+    s.site = 0xfa313;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x89b2fc34u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa318: mov edx, 0x89b2fcd5
+    s.site = 0xfa318;
+    {
+        let _v = (0x89b2fcd5u64) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa31d: xor rdx, rax
+    s.site = 0xfa31d;
+    {
+        let _a = s.regs.rdx;
+        let _b = s.regs.rax;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa320: lea eax, [rcx + rcx]
+    s.site = 0xfa320;
+    {
+        let _v = ((s.regs.rcx).wrapping_add(s.regs.rcx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa323: add al, 0xd6
+    s.site = 0xfa323;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0xd6u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa325: and al, 0xcc
+    s.site = 0xfa325;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0xccu64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa327: sub cl, al
+    s.site = 0xfa327;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa329: movzx eax, byte ptr [r11 + rdx - 0x20e3cc1b]
+    s.site = 0xfa329;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rdx)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa332: or dl, 0x21
+    s.site = 0xfa332;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa335: sub al, dl
+    s.site = 0xfa335;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa337: add cl, 0xd1
+    s.site = 0xfa337;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0xd1u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa33a: xor al, cl
+    s.site = 0xfa33a;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa33c: xor al, 0x66
+    s.site = 0xfa33c;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x66u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa33e: lea ecx, [rax + rax]
+    s.site = 0xfa33e;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa341: and cl, 0xa4
+    s.site = 0xfa341;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0xa4u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa344: sub al, cl
+    s.site = 0xfa344;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa346: mov ecx, dword ptr [rbp - 0x2fc]
+    s.site = 0xfa346;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffd04u64), 4)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa34c: movabs rdx, 0x5ebddcfcf216d39d
+    s.site = 0xfa34c;
+    {
+        let _v = (0x5ebddcfcf216d39du64) & mask(64);
+        s.regs.rdx = _v;
+    }
+    // 0xfa356: xor rdx, rcx
+    s.site = 0xfa356;
+    {
+        let _a = s.regs.rdx;
+        let _b = s.regs.rcx;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa359: xor rcx, 0x45e5a56a
+    s.site = 0xfa359;
+    {
+        let _a = s.regs.rcx;
+        let _b = 0x45e5a56au64;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa360: add rcx, rcx
+    s.site = 0xfa360;
+    {
+        let _a = s.regs.rcx;
+        let _b = s.regs.rcx;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rcx = _v;
+    }
+    // 0xfa363: movabs rsi, 0x13f657e66
+    s.site = 0xfa363;
+    {
+        let _v = (0x13f657e66u64) & mask(64);
+        s.regs.rsi = _v;
+    }
+    // 0xfa36d: add rsi, 0x30816f88
+    s.site = 0xfa36d;
+    {
+        let _a = s.regs.rsi;
+        let _b = 0x30816f88u64;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rsi = _v;
+    }
+    // 0xfa374: and rsi, rcx
+    s.site = 0xfa374;
+    {
+        let _a = s.regs.rsi;
+        let _b = s.regs.rcx;
+        let _v = alu_and(64, _a, _b);
+        s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa377: add rsi, rdx
+    s.site = 0xfa377;
+    {
+        let _a = s.regs.rsi;
+        let _b = s.regs.rdx;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rsi = _v;
+    }
+    // 0xfa37a: add al, 0x52
+    s.site = 0xfa37a;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x52u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa37c: add rsi, r12
+    s.site = 0xfa37c;
+    {
+        let _a = s.regs.rsi;
+        let _b = s.regs.r12;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rsi = _v;
+    }
+    // 0xfa37f: xor al, 0xc5
+    s.site = 0xfa37f;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0xc5u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa381: movabs rcx, 0xa1422303480c8909
+    s.site = 0xfa381;
+    {
+        let _v = (0xa1422303480c8909u64) & mask(64);
+        s.regs.rcx = _v;
+    }
+    // 0xfa38b: mov byte ptr [rcx + rsi], al
+    s.site = 0xfa38b;
+    {
+        let _v = (s.regs.rax & 0xff) & mask(8);
+        let _addr = (s.regs.rcx).wrapping_add(s.regs.rsi);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa38e: mov ecx, dword ptr [rbp - 0xf0]
+    s.site = 0xfa38e;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xffffffffffffff10u64), 4)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa394: movzx eax, cl
+    s.site = 0xfa394;
+    {
+        let _v = (s.regs.rcx & 0xff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa397: add ecx, ecx
+    s.site = 0xfa397;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa399: and ecx, 0x4c
+    s.site = 0xfa399;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x4cu64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa39c: sub eax, ecx
+    s.site = 0xfa39c;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa39e: mov rdx, qword ptr [rbp - 0x120]
+    s.site = 0xfa39e;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffee0u64), 8)) & mask(64);
+        s.regs.rdx = _v;
+    }
+    // 0xfa3a5: mov ecx, edx
+    s.site = 0xfa3a5;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa3a7: xor ecx, 0x36a2d8
+    s.site = 0xfa3a7;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x36a2d8u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa3ad: xor edx, 0x36a2a2
+    s.site = 0xfa3ad;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x36a2a2u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa3b3: add edx, ecx
+    s.site = 0xfa3b3;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa3b5: mov ecx, edx
+    s.site = 0xfa3b5;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa3b7: xor ecx, 0x7f
+    s.site = 0xfa3b7;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x7fu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa3ba: lea ecx, [rcx + rdx*2]
+    s.site = 0xfa3ba;
+    {
+        let _v = ((s.regs.rcx).wrapping_add((s.regs.rdx).wrapping_mul(2))) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa3bd: add eax, 0xd8bc8926
+    s.site = 0xfa3bd;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xd8bc8926u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa3c2: mov edx, 0xd8bc89e0
+    s.site = 0xfa3c2;
+    {
+        let _v = (0xd8bc89e0u64) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa3c7: xor rdx, rax
+    s.site = 0xfa3c7;
+    {
+        let _a = s.regs.rdx;
+        let _b = s.regs.rax;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa3ca: lea eax, [rcx + rcx]
+    s.site = 0xfa3ca;
+    {
+        let _v = ((s.regs.rcx).wrapping_add(s.regs.rcx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa3cd: add al, 2
+    s.site = 0xfa3cd;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x2u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa3cf: and al, 0x44
+    s.site = 0xfa3cf;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x44u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa3d1: sub cl, al
+    s.site = 0xfa3d1;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa3d3: movzx eax, byte ptr [r11 + rdx - 0x20e3cc1b]
+    s.site = 0xfa3d3;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rdx)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa3dc: or dl, 0x21
+    s.site = 0xfa3dc;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa3df: sub al, dl
+    s.site = 0xfa3df;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa3e1: add cl, 0xa3
+    s.site = 0xfa3e1;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0xa3u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa3e4: xor al, cl
+    s.site = 0xfa3e4;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa3e6: xor al, 0x22
+    s.site = 0xfa3e6;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x22u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa3e8: lea ecx, [rax + rax]
+    s.site = 0xfa3e8;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa3eb: and cl, 0xce
+    s.site = 0xfa3eb;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0xceu64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa3ee: sub al, cl
+    s.site = 0xfa3ee;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa3f0: add al, 0x67
+    s.site = 0xfa3f0;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x67u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa3f2: xor al, 0x87
+    s.site = 0xfa3f2;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x87u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa3f4: mov rcx, qword ptr [rbp - 0x7e8]
+    s.site = 0xfa3f4;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffff818u64), 8)) & mask(64);
+        s.regs.rcx = _v;
+    }
+    // 0xfa3fb: mov byte ptr [r12 + rcx], al
+    s.site = 0xfa3fb;
+    {
+        let _v = (s.regs.rax & 0xff) & mask(8);
+        let _addr = (s.regs.r12).wrapping_add(s.regs.rcx);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa3ff: mov rdx, rdi
+    s.site = 0xfa3ff;
+    {
+        let _v = (s.regs.rdi) & mask(64);
+        s.regs.rdx = _v;
+    }
+    // 0xfa402: shr edx, 0x18
+    s.site = 0xfa402;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x18u64;
+        let _v = alu_shr(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa405: mov eax, edx
+    s.site = 0xfa405;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa407: and eax, 0x20
+    s.site = 0xfa407;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x20u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa40a: mov ecx, eax
+    s.site = 0xfa40a;
+    {
+        let _v = (s.regs.rax & 0xffffffff) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa40c: xor ecx, 0xb0f3fbfc
+    s.site = 0xfa40c;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0xb0f3fbfcu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa412: lea eax, [rcx + rax*2]
+    s.site = 0xfa412;
+    {
+        let _v = ((s.regs.rcx).wrapping_add((s.regs.rax).wrapping_mul(2))) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa415: mov ecx, edx
+    s.site = 0xfa415;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa417: mov rdi, rdx
+    s.site = 0xfa417;
+    {
+        let _v = (s.regs.rdx) & mask(64);
+        s.regs.rdi = _v;
+    }
+    // 0xfa41a: xor ecx, 0xf44ad1d
+    s.site = 0xfa41a;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0xf44ad1du64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa420: mov edx, ecx
+    s.site = 0xfa420;
+    {
+        let _v = (s.regs.rcx & 0xffffffff) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa422: and edx, 0xdf
+    s.site = 0xfa422;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0xdfu64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa428: add ecx, ecx
+    s.site = 0xfa428;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa42a: and ecx, 0x188
+    s.site = 0xfa42a;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x188u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa430: sub edx, ecx
+    s.site = 0xfa430;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa432: lea ecx, [rax + rax]
+    s.site = 0xfa432;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa435: mov esi, 0x61e7f8ec
+    s.site = 0xfa435;
+    {
+        let _v = (0x61e7f8ecu64) & mask(32);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa43a: sub esi, ecx
+    s.site = 0xfa43a;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa43c: and esi, 0x4dd65d40
+    s.site = 0xfa43c;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = 0x4dd65d40u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa442: lea eax, [rsi + rax]
+    s.site = 0xfa442;
+    {
+        let _v = ((s.regs.rsi).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa445: add eax, 0x24
+    s.site = 0xfa445;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x24u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa448: mov ecx, 0xd7df2b2c
+    s.site = 0xfa448;
+    {
+        let _v = (0xd7df2b2cu64) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa44d: sub ecx, eax
+    s.site = 0xfa44d;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = (s.regs.rax & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa44f: add edx, 0xb78e71c4
+    s.site = 0xfa44f;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0xb78e71c4u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa455: xor ecx, edx
+    s.site = 0xfa455;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = (s.regs.rdx & 0xffffffff);
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa457: xor ecx, 0x91655f3c
+    s.site = 0xfa457;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x91655f3cu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa45d: mov rsi, rdi
+    s.site = 0xfa45d;
+    {
+        let _v = (s.regs.rdi) & mask(64);
+        s.regs.rsi = _v;
+    }
+    // 0xfa460: mov rdx, rdi
+    s.site = 0xfa460;
+    {
+        let _v = (s.regs.rdi) & mask(64);
+        s.regs.rdx = _v;
+    }
+    // 0xfa463: xor esi, 0x53
+    s.site = 0xfa463;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = 0x53u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa466: add esi, ecx
+    s.site = 0xfa466;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = (s.regs.rcx & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa468: mov eax, esi
+    s.site = 0xfa468;
+    {
+        let _v = (s.regs.rsi & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa46a: xor eax, 0xef
+    s.site = 0xfa46a;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xefu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa46f: and esi, 0x6f
+    s.site = 0xfa46f;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = 0x6fu64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa472: lea ecx, [rax + rsi*2]
+    s.site = 0xfa472;
+    {
+        let _v = ((s.regs.rax).wrapping_add((s.regs.rsi).wrapping_mul(2))) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa475: lea eax, [rcx + rcx]
+    s.site = 0xfa475;
+    {
+        let _v = ((s.regs.rcx).wrapping_add(s.regs.rcx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa478: add al, 0x22
+    s.site = 0xfa478;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x22u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa47a: and al, 0x44
+    s.site = 0xfa47a;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x44u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa47c: sub cl, al
+    s.site = 0xfa47c;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa47e: xor rdx, 0xfe
+    s.site = 0xfa47e;
+    {
+        let _a = s.regs.rdx;
+        let _b = 0xfeu64;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa485: movzx eax, byte ptr [r11 + rdx - 0x20e3cc1b]
+    s.site = 0xfa485;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rdx)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa48e: or dl, 0x21
+    s.site = 0xfa48e;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa491: sub al, dl
+    s.site = 0xfa491;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa493: add cl, 0x33
+    s.site = 0xfa493;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x33u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa496: xor al, cl
+    s.site = 0xfa496;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa498: xor al, 0x22
+    s.site = 0xfa498;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x22u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa49a: lea ecx, [rax + rax]
+    s.site = 0xfa49a;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa49d: and cl, 0x20
+    s.site = 0xfa49d;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x20u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa4a0: sub al, cl
+    s.site = 0xfa4a0;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa4a2: add al, 0x10
+    s.site = 0xfa4a2;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x10u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa4a4: xor al, 0x54
+    s.site = 0xfa4a4;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x54u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa4a6: mov rcx, qword ptr [rbp - 0x700]
+    s.site = 0xfa4a6;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffff900u64), 8)) & mask(64);
+        s.regs.rcx = _v;
+    }
+    // 0xfa4ad: mov byte ptr [r12 + rcx], al
+    s.site = 0xfa4ad;
+    {
+        let _v = (s.regs.rax & 0xff) & mask(8);
+        let _addr = (s.regs.r12).wrapping_add(s.regs.rcx);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa4b1: mov rdx, qword ptr [rbp - 0x100]
+    s.site = 0xfa4b1;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xffffffffffffff00u64), 8)) & mask(64);
+        s.regs.rdx = _v;
+    }
+    // 0xfa4b8: mov eax, edx
+    s.site = 0xfa4b8;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa4ba: xor eax, 0xb5
+    s.site = 0xfa4ba;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xb5u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa4bf: mov ecx, edx
+    s.site = 0xfa4bf;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa4c1: mov rsi, rdx
+    s.site = 0xfa4c1;
+    {
+        let _v = (s.regs.rdx) & mask(64);
+        s.regs.rsi = _v;
+    }
+    // 0xfa4c4: xor ecx, 0xcf
+    s.site = 0xfa4c4;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0xcfu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa4ca: add ecx, eax
+    s.site = 0xfa4ca;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = (s.regs.rax & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa4cc: mov eax, ecx
+    s.site = 0xfa4cc;
+    {
+        let _v = (s.regs.rcx & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa4ce: xor eax, 0x5d
+    s.site = 0xfa4ce;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x5du64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa4d1: and ecx, 0x5d
+    s.site = 0xfa4d1;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x5du64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa4d4: lea ecx, [rax + rcx*2]
+    s.site = 0xfa4d4;
+    {
+        let _v = ((s.regs.rax).wrapping_add((s.regs.rcx).wrapping_mul(2))) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa4d7: mov rdi, qword ptr [rbp - 0xe8]
+    s.site = 0xfa4d7;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xffffffffffffff18u64), 8)) & mask(64);
+        s.regs.rdi = _v;
+    }
+    // 0xfa4de: mov eax, edi
+    s.site = 0xfa4de;
+    {
+        let _v = (s.regs.rdi & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa4e0: xor eax, 0x5a856128
+    s.site = 0xfa4e0;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x5a856128u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa4e5: xor edi, 0x5a856152
+    s.site = 0xfa4e5;
+    {
+        let _a = (s.regs.rdi & 0xffffffff);
+        let _b = 0x5a856152u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa4eb: add edi, eax
+    s.site = 0xfa4eb;
+    {
+        let _a = (s.regs.rdi & 0xffffffff);
+        let _b = (s.regs.rax & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rdi = (_v as u32) as u64;
+    }
+    // 0xfa4ed: mov rdx, qword ptr [rbp - 0x610]
+    s.site = 0xfa4ed;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffff9f0u64), 8)) & mask(64);
+        s.regs.rdx = _v;
+    }
+    // 0xfa4f4: xor edx, 0xdf9dfefb
+    s.site = 0xfa4f4;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0xdf9dfefbu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa4fa: mov rax, qword ptr [rbp - 0x580]
+    s.site = 0xfa4fa;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffa80u64), 8)) & mask(64);
+        s.regs.rax = _v;
+    }
+    // 0xfa501: and eax, 0xbf3bfdf6
+    s.site = 0xfa501;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xbf3bfdf6u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa506: lea eax, [rax + rdx]
+    s.site = 0xfa506;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa509: add eax, 0x3df3ffbe
+    s.site = 0xfa509;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x3df3ffbeu64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa50e: lea edx, [rcx + rcx]
+    s.site = 0xfa50e;
+    {
+        let _v = ((s.regs.rcx).wrapping_add(s.regs.rcx)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa511: add dl, 0x46
+    s.site = 0xfa511;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x46u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa514: and dl, 0x42
+    s.site = 0xfa514;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x42u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa517: sub cl, dl
+    s.site = 0xfa517;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa519: xor rsi, 0x18
+    s.site = 0xfa519;
+    {
+        let _a = s.regs.rsi;
+        let _b = 0x18u64;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa51d: movzx edx, byte ptr [r11 + rsi - 0x20e3cc1b]
+    s.site = 0xfa51d;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rsi)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa526: or sil, 0x21
+    s.site = 0xfa526;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa52a: sub dl, sil
+    s.site = 0xfa52a;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rsi & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa52d: add cl, 0xc4
+    s.site = 0xfa52d;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0xc4u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa530: xor dl, cl
+    s.site = 0xfa530;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa532: xor dl, 0x21
+    s.site = 0xfa532;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa535: lea ecx, [rdx + rdx]
+    s.site = 0xfa535;
+    {
+        let _v = ((s.regs.rdx).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa538: and cl, 0x5c
+    s.site = 0xfa538;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x5cu64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa53b: sub dl, cl
+    s.site = 0xfa53b;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa53d: mov rcx, qword ptr [rbp - 0x5e8]
+    s.site = 0xfa53d;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffa18u64), 8)) & mask(64);
+        s.regs.rcx = _v;
+    }
+    // 0xfa544: mov dword ptr [rbp - 0x2fc], ecx
+    s.site = 0xfa544;
+    {
+        let _v = (s.regs.rcx & 0xffffffff) & mask(32);
+        let _addr = (s.regs.rbp).wrapping_add(0xfffffffffffffd04u64);
+        s.store(_addr, 4, _v);
+    }
+    // 0xfa54a: mov ecx, edi
+    s.site = 0xfa54a;
+    {
+        let _v = (s.regs.rdi & 0xffffffff) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa54c: xor ecx, 0xed
+    s.site = 0xfa54c;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0xedu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa552: and edi, 0x6d
+    s.site = 0xfa552;
+    {
+        let _a = (s.regs.rdi & 0xffffffff);
+        let _b = 0x6du64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rdi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa555: add dl, 0x2e
+    s.site = 0xfa555;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x2eu64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa558: cmp eax, 0x1d91feb9
+    s.site = 0xfa558;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x1d91feb9u64;
+        s.zf = alu_sub(32, _a, _b) == 0;
+        s.cf = (_a & mask(32)) < (_b & mask(32));
+    }
+    // 0xfa55d: mov esi, 0
+    s.site = 0xfa55d;
+    {
+        let _v = (0x0u64) & mask(32);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa562: movabs r9, 0x100000000
+    s.site = 0xfa562;
+    {
+        let _v = (0x100000000u64) & mask(64);
+        s.regs.r9 = _v;
+    }
+    // 0xfa56c: cmovb rsi, r9
+    s.site = 0xfa56c;
+    {
+        if s.cf {
+            let _v = s.regs.r9;
+            s.regs.rsi = _v;
+        }
+    }
+    // 0xfa570: add rsi, rax
+    s.site = 0xfa570;
+    {
+        let _a = s.regs.rsi;
+        let _b = s.regs.rax;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rsi = _v;
+    }
+    // 0xfa573: xor dl, 0x85
+    s.site = 0xfa573;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x85u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa576: mov byte ptr [r12 + rsi - 0x1d91feb9], dl
+    s.site = 0xfa576;
+    {
+        let _v = (s.regs.rdx & 0xff) & mask(8);
+        let _addr = ((s.regs.r12).wrapping_add(s.regs.rsi)).wrapping_add(0xffffffffe26e0147u64);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa57e: lea eax, [rcx + rdi*2]
+    s.site = 0xfa57e;
+    {
+        let _v = ((s.regs.rcx).wrapping_add((s.regs.rdi).wrapping_mul(2))) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa581: movzx ecx, byte ptr [rbp - 0x180]
+    s.site = 0xfa581;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffe80u64), 1)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa588: xor ecx, 0xcf
+    s.site = 0xfa588;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0xcfu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa58e: lea edx, [rcx + rcx]
+    s.site = 0xfa58e;
+    {
+        let _v = ((s.regs.rcx).wrapping_add(s.regs.rcx)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa591: and edx, 0xffffffe6
+    s.site = 0xfa591;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0xffffffe6u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa594: neg edx
+    s.site = 0xfa594;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _v = alu_sub(32, 0, _a);
+        s.zf = _v == 0;
+        s.cf = (_a & mask(32)) != 0;
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa596: lea edx, [rcx + rdx]
+    s.site = 0xfa596;
+    {
+        let _v = ((s.regs.rcx).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa599: add edx, 0x281671f3
+    s.site = 0xfa599;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x281671f3u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa59f: lea ecx, [rax + rax]
+    s.site = 0xfa59f;
+    {
+        let _v = ((s.regs.rax).wrapping_add(s.regs.rax)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa5a2: add cl, 0x26
+    s.site = 0xfa5a2;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x26u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa5a5: and cl, 0x74
+    s.site = 0xfa5a5;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x74u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa5a8: sub al, cl
+    s.site = 0xfa5a8;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa5aa: xor rdx, 0x281671e9
+    s.site = 0xfa5aa;
+    {
+        let _a = s.regs.rdx;
+        let _b = 0x281671e9u64;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa5b1: movzx ecx, byte ptr [r11 + rdx - 0x20e3cc1b]
+    s.site = 0xfa5b1;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rdx)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa5ba: or dl, 0x21
+    s.site = 0xfa5ba;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa5bd: sub cl, dl
+    s.site = 0xfa5bd;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa5bf: add al, 0x4d
+    s.site = 0xfa5bf;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x4du64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa5c1: xor cl, al
+    s.site = 0xfa5c1;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa5c3: xor cl, 0x3a
+    s.site = 0xfa5c3;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x3au64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa5c6: lea eax, [rcx + rcx]
+    s.site = 0xfa5c6;
+    {
+        let _v = ((s.regs.rcx).wrapping_add(s.regs.rcx)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa5c9: and al, 0x92
+    s.site = 0xfa5c9;
+    {
+        let _a = (s.regs.rax & 0xff);
+        let _b = 0x92u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rax = (s.regs.rax & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa5cb: sub cl, al
+    s.site = 0xfa5cb;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = (s.regs.rax & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa5cd: mov eax, dword ptr [rbp - 0x2fc]
+    s.site = 0xfa5cd;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffd04u64), 4)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa5d3: movabs rdx, 0xfff5ccffba5a3bd3
+    s.site = 0xfa5d3;
+    {
+        let _v = (0xfff5ccffba5a3bd3u64) & mask(64);
+        s.regs.rdx = _v;
+    }
+    // 0xfa5dd: xor rdx, rax
+    s.site = 0xfa5dd;
+    {
+        let _a = s.regs.rdx;
+        let _b = s.regs.rax;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rdx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa5e0: xor rax, 0x45e5a56a
+    s.site = 0xfa5e0;
+    {
+        let _a = s.regs.rax;
+        let _b = 0x45e5a56au64;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rax = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa5e6: add rax, rax
+    s.site = 0xfa5e6;
+    {
+        let _a = s.regs.rax;
+        let _b = s.regs.rax;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rax = _v;
+    }
+    // 0xfa5e9: movabs rsi, 0x1dffb7ffc
+    s.site = 0xfa5e9;
+    {
+        let _v = (0x1dffb7ffcu64) & mask(64);
+        s.regs.rsi = _v;
+    }
+    // 0xfa5f3: add rsi, 0x1f83bd76
+    s.site = 0xfa5f3;
+    {
+        let _a = s.regs.rsi;
+        let _b = 0x1f83bd76u64;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rsi = _v;
+    }
+    // 0xfa5fa: and rsi, rax
+    s.site = 0xfa5fa;
+    {
+        let _a = s.regs.rsi;
+        let _b = s.regs.rax;
+        let _v = alu_and(64, _a, _b);
+        s.regs.rsi = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa5fd: add rsi, rdx
+    s.site = 0xfa5fd;
+    {
+        let _a = s.regs.rsi;
+        let _b = s.regs.rdx;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rsi = _v;
+    }
+    // 0xfa600: add cl, 0x49
+    s.site = 0xfa600;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x49u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa603: add rsi, r12
+    s.site = 0xfa603;
+    {
+        let _a = s.regs.rsi;
+        let _b = s.regs.r12;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rsi = _v;
+    }
+    // 0xfa606: xor cl, 0xb
+    s.site = 0xfa606;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0xbu64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa609: movabs rax, 0xa330000406147
+    s.site = 0xfa609;
+    {
+        let _v = (0xa330000406147u64) & mask(64);
+        s.regs.rax = _v;
+    }
+    // 0xfa613: mov byte ptr [rax + rsi], cl
+    s.site = 0xfa613;
+    {
+        let _v = (s.regs.rcx & 0xff) & mask(8);
+        let _addr = (s.regs.rax).wrapping_add(s.regs.rsi);
+        s.store(_addr, 1, _v);
+    }
+    // 0xfa616: mov eax, dword ptr [rbp - 0x138]
+    s.site = 0xfa616;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffffec8u64), 4)) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa61c: movzx ecx, al
+    s.site = 0xfa61c;
+    {
+        let _v = (s.regs.rax & 0xff) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa61f: add eax, eax
+    s.site = 0xfa61f;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = (s.regs.rax & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa621: and eax, 0x126
+    s.site = 0xfa621;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x126u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa626: sub ecx, eax
+    s.site = 0xfa626;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = (s.regs.rax & 0xffffffff);
+        let _v = alu_sub(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa628: mov rdx, qword ptr [rbp - 0x608]
+    s.site = 0xfa628;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xfffffffffffff9f8u64), 8)) & mask(64);
+        s.regs.rdx = _v;
+    }
+    // 0xfa62f: mov eax, edx
+    s.site = 0xfa62f;
+    {
+        let _v = (s.regs.rdx & 0xffffffff) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa631: xor eax, 0xdbfacfa7
+    s.site = 0xfa631;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0xdbfacfa7u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa636: and edx, 0xdbfacfa7
+    s.site = 0xfa636;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0xdbfacfa7u64;
+        let _v = alu_and(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa63c: lea eax, [rax + rdx*2]
+    s.site = 0xfa63c;
+    {
+        let _v = ((s.regs.rax).wrapping_add((s.regs.rdx).wrapping_mul(2))) & mask(32);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa63f: add eax, 0x749ffd7f
+    s.site = 0xfa63f;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x749ffd7fu64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rax = (_v as u32) as u64;
+    }
+    // 0xfa644: mov rsi, qword ptr [rbp - 0xb8]
+    s.site = 0xfa644;
+    {
+        let _v = (s.load((s.regs.rbp).wrapping_add(0xffffffffffffff48u64), 8)) & mask(64);
+        s.regs.rsi = _v;
+    }
+    // 0xfa64b: mov edx, esi
+    s.site = 0xfa64b;
+    {
+        let _v = (s.regs.rsi & 0xffffffff) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa64d: xor edx, 0x3e96f2
+    s.site = 0xfa64d;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x3e96f2u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa653: xor esi, 0x3e9688
+    s.site = 0xfa653;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = 0x3e9688u64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa659: add esi, edx
+    s.site = 0xfa659;
+    {
+        let _a = (s.regs.rsi & 0xffffffff);
+        let _b = (s.regs.rdx & 0xffffffff);
+        let _v = alu_add(32, _a, _b);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa65b: mov edx, esi
+    s.site = 0xfa65b;
+    {
+        let _v = (s.regs.rsi & 0xffffffff) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa65d: xor edx, 0x7f
+    s.site = 0xfa65d;
+    {
+        let _a = (s.regs.rdx & 0xffffffff);
+        let _b = 0x7fu64;
+        let _v = alu_xor(32, _a, _b);
+        s.regs.rdx = (_v as u32) as u64;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa660: lea edx, [rdx + rsi*2]
+    s.site = 0xfa660;
+    {
+        let _v = ((s.regs.rdx).wrapping_add((s.regs.rsi).wrapping_mul(2))) & mask(32);
+        s.regs.rdx = (_v as u32) as u64;
+    }
+    // 0xfa663: lea esi, [rdx + rdx]
+    s.site = 0xfa663;
+    {
+        let _v = ((s.regs.rdx).wrapping_add(s.regs.rdx)) & mask(32);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa666: add sil, 2
+    s.site = 0xfa666;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0x2u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa66a: and sil, 0x54
+    s.site = 0xfa66a;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0x54u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa66e: sub dl, sil
+    s.site = 0xfa66e;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = (s.regs.rsi & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa671: add ecx, 0x34d54393
+    s.site = 0xfa671;
+    {
+        let _a = (s.regs.rcx & 0xffffffff);
+        let _b = 0x34d54393u64;
+        let _v = alu_add(32, _a, _b);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa677: xor rcx, 0x34d54374
+    s.site = 0xfa677;
+    {
+        let _a = s.regs.rcx;
+        let _b = 0x34d54374u64;
+        let _v = alu_xor(64, _a, _b);
+        s.regs.rcx = _v;
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa67e: movzx esi, byte ptr [r11 + rcx - 0x20e3cc1b]
+    s.site = 0xfa67e;
+    {
+        let _v = (s.load(
+            ((s.regs.r11).wrapping_add(s.regs.rcx)).wrapping_add(0xffffffffdf1c33e5u64),
+            1,
+        )) & mask(32);
+        s.regs.rsi = (_v as u32) as u64;
+    }
+    // 0xfa687: or cl, 0x21
+    s.site = 0xfa687;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x21u64;
+        let _v = alu_or(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa68a: sub sil, cl
+    s.site = 0xfa68a;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa68d: add dl, 0xab
+    s.site = 0xfa68d;
+    {
+        let _a = (s.regs.rdx & 0xff);
+        let _b = 0xabu64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rdx = (s.regs.rdx & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa690: xor sil, dl
+    s.site = 0xfa690;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = (s.regs.rdx & 0xff);
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa693: xor sil, 0x2a
+    s.site = 0xfa693;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0x2au64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa697: lea ecx, [rsi + rsi]
+    s.site = 0xfa697;
+    {
+        let _v = ((s.regs.rsi).wrapping_add(s.regs.rsi)) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa69a: and cl, 0x70
+    s.site = 0xfa69a;
+    {
+        let _a = (s.regs.rcx & 0xff);
+        let _b = 0x70u64;
+        let _v = alu_and(8, _a, _b);
+        s.regs.rcx = (s.regs.rcx & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa69d: sub sil, cl
+    s.site = 0xfa69d;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = (s.regs.rcx & 0xff);
+        let _v = alu_sub(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa6a0: add sil, 0x38
+    s.site = 0xfa6a0;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0x38u64;
+        let _v = alu_add(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+    }
+    // 0xfa6a4: cmp eax, 0x509acd26
+    s.site = 0xfa6a4;
+    {
+        let _a = (s.regs.rax & 0xffffffff);
+        let _b = 0x509acd26u64;
+        s.zf = alu_sub(32, _a, _b) == 0;
+        s.cf = (_a & mask(32)) < (_b & mask(32));
+    }
+    // 0xfa6a9: mov ecx, 0
+    s.site = 0xfa6a9;
+    {
+        let _v = (0x0u64) & mask(32);
+        s.regs.rcx = (_v as u32) as u64;
+    }
+    // 0xfa6ae: cmovb rcx, r9
+    s.site = 0xfa6ae;
+    {
+        if s.cf {
+            let _v = s.regs.r9;
+            s.regs.rcx = _v;
+        }
+    }
+    // 0xfa6b2: add rcx, rax
+    s.site = 0xfa6b2;
+    {
+        let _a = s.regs.rcx;
+        let _b = s.regs.rax;
+        let _v = alu_add(64, _a, _b);
+        s.regs.rcx = _v;
+    }
+    // 0xfa6b5: xor sil, 0x29
+    s.site = 0xfa6b5;
+    {
+        let _a = (s.regs.rsi & 0xff);
+        let _b = 0x29u64;
+        let _v = alu_xor(8, _a, _b);
+        s.regs.rsi = (s.regs.rsi & !0xffu64) | (_v & 0xff);
+        s.zf = _v == 0;
+        s.cf = false;
+    }
+    // 0xfa6b9: mov byte ptr [r12 + rcx - 0x509acd26], sil
+    s.site = 0xfa6b9;
+    {
+        let _v = (s.regs.rsi & 0xff) & mask(8);
+        let _addr = ((s.regs.r12).wrapping_add(s.regs.rcx)).wrapping_add(0xffffffffaf6532dau64);
         s.store(_addr, 1, _v);
     }
 }

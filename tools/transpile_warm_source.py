@@ -36,31 +36,53 @@ DATA_ADDRESS = 0x7FFFF77FB000
 DATA_LEN = 0x5000
 SOURCE_ADDRESS = 0x7FFFF78A9380
 OUTPUT_LEN = 384
+TAIL_LEN = 16
+DIRECT_TAIL_LEN = 4
+DIRECT_WINDOW_END = OUTPUT_LEN + DIRECT_TAIL_LEN
+DIRECT_TAIL_WRITES = (0, 1, 2, 3, 4, 6, 7, 8, 10, 12, 13, 14, 15)
+DIRECT_COVERAGE = tuple(range(OUTPUT_LEN)) + tuple(OUTPUT_LEN + index for index in DIRECT_TAIL_WRITES)
+SOURCE_STATE_LEN = OUTPUT_LEN + TAIL_LEN
 PTM_ADDRESS = 0x55555555E828
 PTM_FILE_OFFSET = 0x28
-PTM_LEN = 0x170
+PTM_LEN = 0x180
 FRAME_LEN = 0xC00
 RW_OFFSETS = (0x2110, 0x2488, 0x25B8, 0x27B0, 0x2828,
               0x2A50, 0x2B00, 0x2C00, 0x2C40, 0x2F68)
 RW_WORD_COUNT = len(RW_OFFSETS)
 PERIOD_RECORDS = 9511
-FULL_ROUNDS = 23
-FINAL_RECORD = 219335
-FINAL_PREFIX_RECORDS = FINAL_RECORD - FULL_ROUNDS * PERIOD_RECORDS
-TRACE_RECORDS = 219338
 REC = 152
 START_RVA = 0xF9FAB
-FINAL_STORE_RVA = 0xFA817
-FINAL_BOUNDARY_RVA = 0xFA81B
-CHECKPOINT_INDICES = [index * PERIOD_RECORDS for index in range(FULL_ROUNDS + 1)] + [FINAL_RECORD]
-STATE_LEN = 128 + FRAME_LEN + OUTPUT_LEN
-BUNDLE_LEN = RW_WORD_COUNT * 8 + PTM_LEN + len(CHECKPOINT_INDICES) * STATE_LEN
+MODES = {
+    "source": dict(
+        trace_records=219338, final_record=219335, full_rounds=23,
+        final_prefix=582, final_store=0xFA817, final_boundary=0xFA81B,
+        trace_name="loop.trace.bin", final_stem="final", ptm_read_len=0x170,
+        source_coverage=tuple(range(OUTPUT_LEN)),
+    ),
+    "direct": dict(
+        trace_records=228744, final_record=228743, full_rounds=24,
+        final_prefix=479, final_store=0xFA6B9, final_boundary=0xFA6C1,
+        trace_name="direct.trace.bin", final_stem="direct", ptm_read_len=0x180,
+        source_coverage=DIRECT_COVERAGE,
+    ),
+}
+STATE_LEN = 128 + FRAME_LEN + SOURCE_STATE_LEN
 
 
-def read_trace(path):
+def checkpoint_indices(mode):
+    final = MODES[mode]["final_record"]
+    return [index * PERIOD_RECORDS for index in range(MODES[mode]["full_rounds"] + 1)] + [final]
+
+
+def bundle_len(mode):
+    size = RW_WORD_COUNT * 8 + PTM_LEN + len(checkpoint_indices(mode)) * STATE_LEN
+    return size + (OUTPUT_LEN if mode == "direct" else 0)
+
+
+def read_trace(path, expected_records):
     data = Path(path).read_bytes()
-    if len(data) != TRACE_RECORDS * REC:
-        raise ValueError(f"{path}: expected {TRACE_RECORDS} records, got {len(data) // REC}")
+    if len(data) != expected_records * REC:
+        raise ValueError(f"{path}: expected {expected_records} records, got {len(data) // REC}")
     rows = []
     for at in range(0, len(data), REC):
         rows.append((struct.unpack_from("<Q", data, at)[0],
@@ -68,23 +90,25 @@ def read_trace(path):
     return rows
 
 
-def load_case(spec):
+def load_case(spec, mode):
+    cfg = MODES[mode]
+    final_record = cfg["final_record"]
     name, path = spec.split("=", 1)
     root = Path(path)
-    trace = read_trace(root / "loop.trace.bin")
+    trace = read_trace(root / cfg["trace_name"], cfg["trace_records"])
     if trace[0][0] != LIB_BASE + START_RVA:
         raise ValueError(f"{name}: wrong entry {trace[0][0] - LIB_BASE:#x}")
-    if trace[FINAL_RECORD - 1][0] != LIB_BASE + FINAL_STORE_RVA:
+    if trace[final_record - 1][0] != LIB_BASE + cfg["final_store"]:
         raise ValueError(f"{name}: final-store boundary moved")
-    if trace[FINAL_RECORD][0] != LIB_BASE + FINAL_BOUNDARY_RVA:
+    if trace[final_record][0] != LIB_BASE + cfg["final_boundary"]:
         raise ValueError(f"{name}: wrong final checkpoint")
     base = [ip for ip, _ in trace[:PERIOD_RECORDS]]
-    for round_index in range(1, FULL_ROUNDS):
+    for round_index in range(1, cfg["full_rounds"]):
         start = round_index * PERIOD_RECORDS
         if [ip for ip, _ in trace[start:start + PERIOD_RECORDS]] != base:
             raise ValueError(f"{name}: round {round_index} has a different PC period")
-    start = FULL_ROUNDS * PERIOD_RECORDS
-    if [ip for ip, _ in trace[start:FINAL_RECORD]] != base[:FINAL_PREFIX_RECORDS]:
+    start = cfg["full_rounds"] * PERIOD_RECORDS
+    if [ip for ip, _ in trace[start:final_record]] != base[:cfg["final_prefix"]]:
         raise ValueError(f"{name}: final partial round differs from the measured prefix")
 
     registers = trace[0][1]
@@ -92,9 +116,9 @@ def load_case(spec):
     stack = (root / "start_stack.bin").read_bytes()
     heap = (root / "start_heap.bin").read_bytes()
     data = (root / "start_ca_rw.bin").read_bytes()
-    final_stack = (root / "final_stack.bin").read_bytes()
-    final_heap = (root / "final_heap.bin").read_bytes()
-    final_data = (root / "final_ca_rw.bin").read_bytes()
+    final_stack = (root / f"{cfg['final_stem']}_stack.bin").read_bytes()
+    final_heap = (root / f"{cfg['final_stem']}_heap.bin").read_bytes()
+    final_data = (root / f"{cfg['final_stem']}_ca_rw.bin").read_bytes()
     if (len(stack) != STACK_LEN or len(final_stack) != STACK_LEN or
             len(heap) != HEAP_LEN or len(final_heap) != HEAP_LEN or
             len(data) != DATA_LEN or len(final_data) != DATA_LEN):
@@ -105,8 +129,12 @@ def load_case(spec):
     frame = stack[frame_at:frame_at + FRAME_LEN]
     expected_frame = final_stack[frame_at:frame_at + FRAME_LEN]
     source = heap[source_at:source_at + OUTPUT_LEN]
+    tail = heap[source_at + OUTPUT_LEN:source_at + SOURCE_STATE_LEN]
     expected_source = final_heap[source_at:source_at + OUTPUT_LEN]
-    if len(frame) != FRAME_LEN or len(expected_frame) != FRAME_LEN or len(expected_source) != OUTPUT_LEN:
+    expected_tail = final_heap[source_at + OUTPUT_LEN:source_at + SOURCE_STATE_LEN]
+    if (len(frame) != FRAME_LEN or len(expected_frame) != FRAME_LEN or
+            len(source) != OUTPUT_LEN or len(expected_source) != OUTPUT_LEN or
+            len(tail) != TAIL_LEN or len(expected_tail) != TAIL_LEN):
         raise ValueError(f"{name}: truncated semantic state")
     rw = b"".join(data[offset:offset + 8] for offset in RW_OFFSETS)
     expected_rw = b"".join(final_data[offset:offset + 8] for offset in RW_OFFSETS)
@@ -118,10 +146,24 @@ def load_case(spec):
         raise ValueError(f"{name}: truncated PTM input")
     if (root / "start_ptm16.bin").read_bytes() != ptm[:16]:
         raise ValueError(f"{name}: native PTM prefix differs from the provisioning input")
-    return dict(name=name, root=root, trace=trace, registers=registers, rbp=rbp,
-                frame=frame, source=source, rw=rw, ptm=ptm,
-                expected_registers=trace[FINAL_RECORD][1],
-                expected_frame=expected_frame, expected_source=expected_source)
+    expected_direct = None
+    if mode == "direct":
+        if (root / "source24.bin").read_bytes() != expected_source:
+            raise ValueError(f"{name}: the first 384 bytes changed after round 24")
+        source_at_cea = (root / "source_at_cea39.bin").read_bytes()
+        complete_source = expected_source + expected_tail
+        if source_at_cea != complete_source[:DIRECT_WINDOW_END]:
+            raise ValueError(f"{name}: required source bytes changed before the copy consumer")
+        expected_direct = (root / "direct_at_cea39.bin").read_bytes()
+        if expected_direct != complete_source[DIRECT_TAIL_LEN:DIRECT_WINDOW_END]:
+            raise ValueError(f"{name}: native direct copy is not source[4..388]")
+    return dict(name=name, root=root, mode=mode, trace=trace, registers=registers, rbp=rbp,
+                frame=frame, source=source, tail=tail, rw=rw, ptm=ptm,
+                expected_registers=trace[final_record][1],
+                expected_frame=expected_frame, expected_source=expected_source,
+                expected_tail=expected_tail, expected_direct=expected_direct,
+                final_record=final_record, ptm_read_len=cfg["ptm_read_len"],
+                source_coverage=cfg["source_coverage"])
 
 
 def decode_and_census(case, image, md, cache):
@@ -130,7 +172,7 @@ def decode_and_census(case, image, md, cache):
     ptm_bytes = set()
     source_writes = set()
     bottom = case["rbp"] - FRAME_LEN
-    for index, (ip, registers) in enumerate(case["trace"][:FINAL_RECORD]):
+    for index, (ip, registers) in enumerate(case["trace"][:case["final_record"]]):
         if registers[6] != case["rbp"]:
             raise ValueError(f"{case['name']}: RBP changes at record {index}")
         rva = ip - LIB_BASE
@@ -152,7 +194,7 @@ def decode_and_census(case, image, md, cache):
                     current = (address + byte_index) & 0xFFFFFFFFFFFFFFFF
                     if bottom <= current < case["rbp"]:
                         continue
-                    if SOURCE_ADDRESS <= current < SOURCE_ADDRESS + OUTPUT_LEN:
+                    if SOURCE_ADDRESS <= current < SOURCE_ADDRESS + SOURCE_STATE_LEN:
                         raise ValueError(f"{case['name']}: source is read at record {index}")
                     for offset in RW_OFFSETS:
                         if DATA_ADDRESS + offset <= current < DATA_ADDRESS + offset + 8:
@@ -173,7 +215,7 @@ def decode_and_census(case, image, md, cache):
                     current = (address + byte_index) & 0xFFFFFFFFFFFFFFFF
                     if bottom <= current < case["rbp"]:
                         continue
-                    if SOURCE_ADDRESS <= current < SOURCE_ADDRESS + OUTPUT_LEN:
+                    if SOURCE_ADDRESS <= current < SOURCE_ADDRESS + SOURCE_STATE_LEN:
                         source_writes.add(current - SOURCE_ADDRESS)
                         continue
                     raise ValueError(
@@ -181,9 +223,9 @@ def decode_and_census(case, image, md, cache):
     expected_data = {DATA_ADDRESS + offset + byte for offset in RW_OFFSETS for byte in range(8)}
     if data_bytes != expected_data:
         raise ValueError(f"{case['name']}: incomplete semantic RW census")
-    if ptm_bytes != set(range(PTM_ADDRESS, PTM_ADDRESS + PTM_LEN)):
+    if ptm_bytes != set(range(PTM_ADDRESS, PTM_ADDRESS + case["ptm_read_len"])):
         raise ValueError(f"{case['name']}: incomplete PTM census")
-    if source_writes != set(range(OUTPUT_LEN)):
+    if source_writes != set(case["source_coverage"]):
         raise ValueError(f"{case['name']}: source is not completely overwritten")
     return static
 
@@ -192,7 +234,7 @@ def checkpoint(uc, rbp):
     registers = [uc.reg_read(UC_GPR[name]) for name in REGISTER_ORDER]
     return (struct.pack("<16Q", *registers)
             + bytes(uc.mem_read(rbp - FRAME_LEN, FRAME_LEN))
-            + bytes(uc.mem_read(SOURCE_ADDRESS, OUTPUT_LEN)))
+            + bytes(uc.mem_read(SOURCE_ADDRESS, SOURCE_STATE_LEN)))
 
 
 def replay_checkpoints(case, image):
@@ -212,31 +254,33 @@ def replay_checkpoints(case, image):
         uc.reg_write(UC_GPR[register], case["registers"][index])
     start = LIB_BASE + START_RVA
     uc.reg_write(x86.UC_X86_REG_RIP, start)
-    wanted = set(CHECKPOINT_INDICES)
+    final_record = case["final_record"]
+    indices = checkpoint_indices(case["mode"])
+    wanted = set(indices)
     checkpoints = {}
 
     def hook(uc, address, size, data):
         index = data["index"]
-        if index >= FINAL_RECORD + 1 or address != case["trace"][index][0]:
+        if index >= final_record + 1 or address != case["trace"][index][0]:
             uc.emu_stop()
             raise ValueError(f"{case['name']}: replay PC divergence at record {index}")
         if index in wanted:
             checkpoints[index] = checkpoint(uc, case["rbp"])
         data["index"] += 1
-        if index == FINAL_RECORD:
+        if index == final_record:
             uc.emu_stop()
         return True
 
     data = {"index": 0}
     uc.hook_add(UC_HOOK_CODE, hook, user_data=data)
-    uc.emu_start(start, 0xFFFFFFFFFFFFFFFF, count=FINAL_RECORD + 1)
-    if data["index"] != FINAL_RECORD + 1 or set(checkpoints) != wanted:
+    uc.emu_start(start, 0xFFFFFFFFFFFFFFFF, count=final_record + 1)
+    if data["index"] != final_record + 1 or set(checkpoints) != wanted:
         raise ValueError(f"{case['name']}: incomplete replay checkpoint chain")
     expected = (struct.pack("<16Q", *case["expected_registers"])
-                + case["expected_frame"] + case["expected_source"])
-    if checkpoints[FINAL_RECORD] != expected:
+                + case["expected_frame"] + case["expected_source"] + case["expected_tail"])
+    if checkpoints[final_record] != expected:
         raise ValueError(f"{case['name']}: replay final semantic state differs from native")
-    return [checkpoints[index] for index in CHECKPOINT_INDICES]
+    return [checkpoints[index] for index in indices]
 
 
 def emit_source(ins):
@@ -284,10 +328,13 @@ const DATA_ADDRESS: u64 = 0x7ffff77fb000;
 const SOURCE_ADDRESS: u64 = 0x7ffff78a9380;
 const PTM_ADDRESS: u64 = 0x55555555e828;
 pub const FRAME_LEN: usize = 0xc00;
-pub const PTM_LEN: usize = 0x170;
+pub const PTM_LEN: usize = 0x180;
 pub const OUTPUT_LEN: usize = 384;
+pub const TAIL_LEN: usize = 16;
+pub const DIRECT_TAIL_LEN: usize = 4;
 pub const RW_WORD_COUNT: usize = 10;
 pub const FULL_ROUNDS: usize = 23;
+pub const DIRECT_FULL_ROUNDS: usize = 24;
 const RW_OFFSETS: [u64; RW_WORD_COUNT] = [
     0x2110, 0x2488, 0x25b8, 0x27b0, 0x2828, 0x2a50, 0x2b00, 0x2c00, 0x2c40, 0x2f68,
 ];
@@ -302,6 +349,8 @@ pub struct WarmSourceState {
     pub ptm: [u8; PTM_LEN],
     /// Write-only workspace. Native reads no initial byte and overwrites all 384.
     pub source: [u8; OUTPUT_LEN],
+    /// Following scratch block; only its first four bytes enter the direct window.
+    pub tail: [u8; TAIL_LEN],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,7 +374,14 @@ impl WarmSourceState {
         if frame.len() != FRAME_LEN {
             return Err(InvalidWarmSourceFrame);
         }
-        Ok(Self { registers, frame, rw, ptm, source: [0; OUTPUT_LEN] })
+        Ok(Self {
+            registers,
+            frame,
+            rw,
+            ptm,
+            source: [0; OUTPUT_LEN],
+            tail: [0; TAIL_LEN],
+        })
     }
 }
 
@@ -346,6 +402,7 @@ struct WarmSourceCore {
     rw: [u64; RW_WORD_COUNT],
     ptm: [u8; PTM_LEN],
     source: [u8; OUTPUT_LEN],
+    tail: [u8; TAIL_LEN],
 }
 
 impl WarmSourceCore {
@@ -365,6 +422,7 @@ impl WarmSourceCore {
             rw: state.rw,
             ptm: state.ptm,
             source: state.source,
+            tail: state.tail,
         }
     }
 
@@ -376,6 +434,7 @@ impl WarmSourceCore {
         ];
         state.frame = self.frame;
         state.source = self.source;
+        state.tail = self.tail;
     }
 
     fn read8(&self, address: u64) -> u8 {
@@ -420,6 +479,12 @@ impl WarmSourceCore {
             self.source[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
             return;
         }
+        let tail = SOURCE_ADDRESS + OUTPUT_LEN as u64;
+        if address >= tail && address + size as u64 <= tail + TAIL_LEN as u64 {
+            let offset = (address - tail) as usize;
+            self.tail[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
+            return;
+        }
         panic!("unclassified warm-source write at {address:#x}, site {:#x}", self.site);
     }
 }
@@ -443,7 +508,7 @@ fn mask(bits: u32) -> u64 {
     ((value << count) | (value >> ((bits - count) % bits))) & mask(bits)
 }
 
-/// Generate all 384 bytes, stopping immediately after the measured final store.
+/// Generate all 384 source bytes, stopping immediately after the measured final store.
 pub fn generate_warm_source(state: &mut WarmSourceState) -> [u8; OUTPUT_LEN] {
     let mut core = WarmSourceCore::new(state);
     for _ in 0..FULL_ROUNDS {
@@ -452,6 +517,20 @@ pub fn generate_warm_source(state: &mut WarmSourceState) -> [u8; OUTPUT_LEN] {
     final_core(&mut core);
     core.finish(state);
     state.source
+}
+
+/// Generate the warm direct-copy window, stopping after the last required tail store.
+pub fn generate_warm_direct_copy(state: &mut WarmSourceState) -> [u8; OUTPUT_LEN] {
+    let mut core = WarmSourceCore::new(state);
+    for _ in 0..DIRECT_FULL_ROUNDS {
+        round_core(&mut core);
+    }
+    direct_prefix_core(&mut core);
+    core.finish(state);
+    let mut output = [0u8; OUTPUT_LEN];
+    output[..OUTPUT_LEN - DIRECT_TAIL_LEN].copy_from_slice(&state.source[DIRECT_TAIL_LEN..]);
+    output[OUTPUT_LEN - DIRECT_TAIL_LEN..].copy_from_slice(&state.tail[..DIRECT_TAIL_LEN]);
+    output
 }
 
 #[cfg(test)]
@@ -468,6 +547,13 @@ pub(crate) fn final_round_for_test(state: &mut WarmSourceState) {
     core.finish(state);
 }
 
+#[cfg(test)]
+pub(crate) fn direct_prefix_for_test(state: &mut WarmSourceState) {
+    let mut core = WarmSourceCore::new(state);
+    direct_prefix_core(&mut core);
+    core.finish(state);
+}
+
 #[allow(clippy::all, unused_parens)]
 fn round_core(s: &mut WarmSourceCore) {
 {{ROUND_CALLS}}
@@ -476,6 +562,11 @@ fn round_core(s: &mut WarmSourceCore) {
 #[allow(clippy::all, unused_parens)]
 fn final_core(s: &mut WarmSourceCore) {
 {{FINAL_CALLS}}
+}
+
+#[allow(clippy::all, unused_parens)]
+fn direct_prefix_core(s: &mut WarmSourceCore) {
+{{DIRECT_CALLS}}
 }
 '''
 
@@ -487,9 +578,10 @@ def main():
     ap.add_argument("--image", required=True)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--state-dir", required=True)
+    ap.add_argument("--mode", choices=sorted(MODES), default="source")
     args = ap.parse_args()
-    cases = [load_case(spec) for spec in (args.case1, args.case2)]
-    end = FINAL_RECORD + 1
+    cases = [load_case(spec, args.mode) for spec in (args.case1, args.case2)]
+    end = MODES[args.mode]["final_record"] + 1
     if [ip for ip, _ in cases[0]["trace"][:end]] != [ip for ip, _ in cases[1]["trace"][:end]]:
         raise ValueError("independent inputs execute different warm-source PCs")
     image = Path(args.image).read_bytes()
@@ -510,9 +602,12 @@ def main():
     out_dir = Path(args.out_dir)
     (out_dir / "warm_source_tables.rs").write_text(tables)
     round_calls, round_chunks = render_chunked(insns, "round_chunk")
-    final_calls, final_chunks = render_chunked(insns[:FINAL_PREFIX_RECORDS], "final_chunk")
-    text = TEMPLATE.replace("{{ROUND_CALLS}}", round_calls).replace("{{FINAL_CALLS}}", final_calls)
-    (out_dir / "warm_source_core.rs").write_text(text + round_chunks + final_chunks)
+    final_calls, final_chunks = render_chunked(insns[:MODES["source"]["final_prefix"]], "final_chunk")
+    direct_calls, direct_chunks = render_chunked(insns[:MODES["direct"]["final_prefix"]], "direct_chunk")
+    text = (TEMPLATE.replace("{{ROUND_CALLS}}", round_calls)
+            .replace("{{FINAL_CALLS}}", final_calls)
+            .replace("{{DIRECT_CALLS}}", direct_calls))
+    (out_dir / "warm_source_core.rs").write_text(text + round_chunks + final_chunks + direct_chunks)
 
     state_dir = Path(args.state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -520,13 +615,16 @@ def main():
     for case in cases:
         checkpoints = replay_checkpoints(case, image)
         blob = case["rw"] + case["ptm"] + b"".join(checkpoints)
-        if len(blob) != BUNDLE_LEN:
+        if args.mode == "direct":
+            blob += case["expected_direct"]
+        if len(blob) != bundle_len(args.mode):
             raise ValueError(f"{case['name']}: wrong checkpoint bundle length")
         path = state_dir / (case["name"] + ".bin")
         path.write_bytes(blob)
         os.chmod(path, 0o600)
-    print(f"transpiled {PERIOD_RECORDS} instructions x{FULL_ROUNDS} + {FINAL_PREFIX_RECORDS}; "
-          f"{len(CHECKPOINT_INDICES)} checkpoints x2; {zero_ranges} page-zero ranges and {pages} data pages")
+    cfg = MODES[args.mode]
+    print(f"transpiled {PERIOD_RECORDS} instructions x{cfg['full_rounds']} + {cfg['final_prefix']}; "
+          f"{len(checkpoint_indices(args.mode))} checkpoints x2; {zero_ranges} page-zero ranges and {pages} data pages")
 
 
 if __name__ == "__main__":

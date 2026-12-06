@@ -224,6 +224,8 @@ static struct {
     char file_path[256];      /* library path as seen in maps */
     int no_xstate;            /* --trace-noxs: GPR-only records */
     int no_rec;               /* --trace-norec: call log only, no step file */
+    unsigned long long no_rec_after; /* --trace-norec-after=N: keep tracing, stop recording */
+    unsigned long long rec_after;    /* --trace-rec-after=N: discard earlier records */
     const char *calls_path;   /* --call-log: compact call/ret stream */
     FILE *calls;
 } trc;
@@ -279,7 +281,9 @@ static void trace_capture_xstate(pid_t pid) {
 }
 
 static void trace_write(pid_t pid, struct user_regs_struct *r, unsigned char kind) {
-    if (!trc.out || trc.no_rec) return;
+    if (!trc.out || trc.no_rec ||
+        (trc.rec_after && trc.steps < trc.rec_after) ||
+        (trc.no_rec_after && trc.steps >= trc.no_rec_after)) return;
     struct trec t;
     memset(&t, 0, sizeof t);
     t.ip = r->rip;
@@ -1611,6 +1615,8 @@ int main(int argc, char **argv) {
         else if (!strncmp(a, "--trace-max=", 12)) { trc.max_steps = strtoull(a + 12, NULL, 0); }
         else if (!strcmp(a, "--trace-noxs")) trc.no_xstate = 1;
         else if (!strcmp(a, "--trace-norec")) trc.no_rec = 1;
+        else if (!strncmp(a, "--trace-norec-after=", 20)) trc.no_rec_after = strtoull(a + 20, NULL, 0);
+        else if (!strncmp(a, "--trace-rec-after=", 18)) trc.rec_after = strtoull(a + 18, NULL, 0);
         else if (!strncmp(a, "--call-log=", 11)) { trc.calls_path = a + 11; trc.requested = 1; }
         else if (!strcmp(a, "--no-tsc-freeze")) opt.no_tsc_freeze = 1;
         else if (!strncmp(a, "--tsc-base=", 11)) opt.tsc_base = strtoull(a + 11, NULL, 0);

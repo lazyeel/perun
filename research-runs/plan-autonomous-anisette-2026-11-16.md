@@ -831,7 +831,30 @@ exporting 25 same-process checkpoints per lineage. Rust matches all **2 × 25**
 GP/frame/source checkpoints and also passes a zero-initialized source-workspace
 run on both lineages. The result independently matches same-run `source384.bin`.
 
-This is not yet `WarmState.direct_copy`: a same-lineage warm-entry comparison
-proves that a post-copy transformation remains. Initial-state genesis,
-source32/auxiliary provenance and complete End→own-WarmState→OTP stay open.
-Details are in `research-runs/warm-source-circuit-2026-12-04.md`.
+The original 384-byte buffer is not itself `WarmState.direct_copy`; the warm
+consumer uses a shifted window beginning four bytes later. The initially
+inferred post-copy transformation was based on cross-process stack geometries
+and is withdrawn. Details are in `research-runs/warm-source-circuit-2026-12-04.md`
+and the correction in §38.
+
+---
+
+## 38. Generated direct copy reaches Rust OTP — 2026-12-06
+
+Same-process effective addresses prove `direct_copy = source[4..388]`, with no
+arithmetic post-copy transformation. The copy has a 32-PC period, changes only
+its final dispatch and performs no later destination writes. The producer is
+extended through **24 × 9,511 + 479 instructions**, stopping after `0xFA6B9`
+and before `0xFA6C1`. Thirteen stores into a 16-byte scratch tail are preserved;
+only its first four bytes enter the direct window.
+
+Both lineages match all **26 direct checkpoints**, native GP/frame/source/tail
+state and the same-process `0xCEA39` direct buffer. Zero-initialized source+tail
+runs reproduce both native direct values. The original **2 × 25** source gate
+remains green, and development record-window tracing avoids a monolithic trace.
+
+For `tb-end1`, replacing the captured field with `generate_warm_direct_copy`
+now passes **PERUNST seal → open → run_otp** with native OTP equality and no
+captured direct bytes or native `adi.pb`. Initial pre-loop state genesis,
+source32/auxiliary provenance, complete End and clean/live acceptance remain
+open. Details are in `research-runs/warm-direct-copy-2026-12-06.md`.

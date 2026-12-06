@@ -7,6 +7,10 @@ use perun_adi_core::identity::Identity;
 use perun_adi_core::otp::run_otp;
 use perun_adi_core::state::{self, ProvisioningRecord};
 use perun_adi_core::warm::WarmState;
+use perun_adi_core::warm_source::{
+    generate_warm_direct_copy, WarmSourceState, DIRECT_FULL_ROUNDS, FRAME_LEN, OUTPUT_LEN, PTM_LEN,
+    RW_WORD_COUNT, TAIL_LEN,
+};
 use perun_adi_core::warmvm::{CaseBundle, Program};
 use std::path::PathBuf;
 
@@ -48,7 +52,7 @@ fn read_or_zero(path: PathBuf, len: usize) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|_| vec![0; len])
 }
 
-fn record_with_warm_state(case: &str, target: &CaseBundle) -> (Identity, ProvisioningRecord) {
+fn record_with_warm_state(case: &str, warm: WarmState) -> (Identity, ProvisioningRecord) {
     let root = PathBuf::from("/home/admin/rig/cases");
     let identifier = Identity::from_bytes(
         std::fs::read(root.join(case).join("adi_identifier"))
@@ -76,7 +80,7 @@ fn record_with_warm_state(case: &str, target: &CaseBundle) -> (Identity, Provisi
             .as_deref(),
     )
     .unwrap()
-    .with_warm_state(fields(case, target));
+    .with_warm_state(warm);
     (identifier, record)
 }
 
@@ -93,7 +97,8 @@ fn compact_warm_state_matches_on_all_seven_states() {
     for (case, epoch) in CASES {
         let target = CaseBundle::load(root.join(format!("case_{case}.bin")).to_str().unwrap())
             .expect("load target state");
-        let (identifier, record) = record_with_warm_state(case, &target);
+        let warm = fields(case, &target);
+        let (identifier, record) = record_with_warm_state(case, warm);
         let sealed = state::seal(&record).unwrap();
         let opened = state::open(&sealed, &identifier).unwrap();
         assert!(
@@ -109,6 +114,69 @@ fn compact_warm_state_matches_on_all_seven_states() {
         );
     }
     eprintln!("compact WarmState: 7 states matched without full heap/RW dumps");
+}
+
+fn generated_direct(root: PathBuf) -> [u8; OUTPUT_LEN] {
+    const CHECKPOINTS: usize = DIRECT_FULL_ROUNDS + 2;
+    const HEADER: usize = RW_WORD_COUNT * 8 + PTM_LEN;
+    const STATE: usize = 128 + FRAME_LEN + OUTPUT_LEN + TAIL_LEN;
+    let bytes = std::fs::read(root.join("case1.bin")).unwrap();
+    assert_eq!(bytes.len(), HEADER + CHECKPOINTS * STATE + OUTPUT_LEN);
+    let mut rw = [0u64; RW_WORD_COUNT];
+    for (index, slot) in rw.iter_mut().enumerate() {
+        let at = index * 8;
+        *slot = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    }
+    let ptm = bytes[RW_WORD_COUNT * 8..HEADER].try_into().unwrap();
+    let initial = &bytes[HEADER..HEADER + STATE];
+    let mut registers = [0u64; 16];
+    for (index, slot) in registers.iter_mut().enumerate() {
+        let at = index * 8;
+        *slot = u64::from_le_bytes(initial[at..at + 8].try_into().unwrap());
+    }
+    let mut state =
+        WarmSourceState::new(registers, initial[128..128 + FRAME_LEN].to_vec(), rw, ptm).unwrap();
+    state.source = [0; OUTPUT_LEN];
+    state.tail = [0; TAIL_LEN];
+    generate_warm_direct_copy(&mut state)
+}
+
+#[test]
+fn generated_direct_copy_seals_and_runs_otp_without_the_captured_field() {
+    let Some(lift) = std::env::var_os("PERUN_OTP_LIFT").map(PathBuf::from) else {
+        eprintln!("PERUN_OTP_LIFT unset -- skipping generated WarmState OTP gate");
+        return;
+    };
+    let Some(direct_root) = std::env::var_os("PERUN_WARM_DIRECT_DIR").map(PathBuf::from) else {
+        eprintln!("PERUN_WARM_DIRECT_DIR unset -- skipping generated WarmState OTP gate");
+        return;
+    };
+    if std::env::var_os("PERUN_WARM_SPARSE_OUT").is_none() {
+        eprintln!("PERUN_WARM_SPARSE_OUT unset -- skipping generated WarmState OTP gate");
+        return;
+    }
+    let target = CaseBundle::load(lift.join("case_tb-end1.bin").to_str().unwrap()).unwrap();
+    let warm = WarmState {
+        registers: target.gpr,
+        xmm: target.xmm,
+        direct_copy: generated_direct(direct_root),
+        source32: None,
+        auxiliary_a: None,
+        auxiliary_b: None,
+    };
+    let (identifier, record) = record_with_warm_state("tb-end1", warm);
+    let sealed = state::seal(&record).unwrap();
+    let opened = state::open(&sealed, &identifier).unwrap();
+    assert!(
+        opened == record,
+        "generated WarmState PERUNST round-trip failed"
+    );
+    let program = Program::load(lift.join("program.bin").to_str().unwrap()).unwrap();
+    let actual = run_otp(program, &opened.warm.unwrap().to_case_bundle(), 1794862800).unwrap();
+    assert!(actual == target.otp, "generated direct-copy OTP mismatch");
+    eprintln!(
+        "generated direct copy: PERUNST seal/open/run_otp matched without the captured field"
+    );
 }
 
 #[test]
