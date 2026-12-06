@@ -35,6 +35,8 @@
 //! * [`warm_source`] -- independent 384-byte warm-source and shifted direct-copy
 //!   generation over an explicit semantic pre-loop state (whose genesis remains
 //!   separate);
+//! * [`warm_source32`] -- three linked Start source-32 stages over explicit
+//!   semantic boundaries;
 //! * [`end_header`] -- the measured fixed 53-byte provisioning-state prefix;
 //! * [`end_final4`] -- the independent 20-iteration producer of the final
 //!   four-byte native state word;
@@ -142,6 +144,13 @@ pub mod start;
 pub mod state;
 pub mod warm;
 pub mod warm_source;
+pub mod warm_source32;
+mod warm_source32_final_core;
+mod warm_source32_final_tables;
+mod warm_source32_initial_core;
+mod warm_source32_initial_tables;
+mod warm_source32_two_pass_core;
+mod warm_source32_two_pass_tables;
 mod warm_source_core;
 mod warm_source_tables;
 mod warm_static;

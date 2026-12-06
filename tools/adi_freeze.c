@@ -237,6 +237,17 @@ struct reg_dump { int reg; long long off; int deref; unsigned long long size; ch
 static struct reg_dump rd_arg[8], rd_ret[8];
 static int nrd_arg, nrd_ret;
 
+/* Exact PC/occurrence dumps avoid scheduler-dependent trace record numbers. */
+struct pc_dump {
+    unsigned long pc;
+    unsigned long long occurrence;
+    unsigned long long seen;
+    unsigned long long addr, size;
+    char tag[192];
+};
+static struct pc_dump pc_dumps[64];
+static int npc_dumps;
+
 struct trec {
     unsigned long long ip;
     unsigned long long r[16];   /* rax rbx rcx rdx rsi rdi rbp rsp r8..r15 */
@@ -1169,6 +1180,19 @@ static void dump_reg_dumps(pid_t pid, const struct user_regs_struct *r,
     }
 }
 
+static void pc_dump_check(pid_t pid, const struct user_regs_struct *r) {
+    for (int i = 0; i < npc_dumps; i++) {
+        struct pc_dump *d = &pc_dumps[i];
+        if (d->seen >= d->occurrence || r->rip != d->pc) continue;
+        d->seen++;
+        if (d->seen == d->occurrence) {
+            struct dump_range range = { d->addr, d->size, { 0 } };
+            snprintf(range.tag, sizeof range.tag, "%s", d->tag);
+            dump_ranges(pid, &range, 1);
+        }
+    }
+}
+
 static void trace_stop_all(pid_t pid) {
     if (!trc.tracing) return;
     trc.tracing = 0;
@@ -1703,6 +1727,23 @@ int main(int argc, char **argv) {
             d->size = strtoull(colon1 + 1, NULL, 0);
             snprintf(d->tag, sizeof d->tag, "%s", colon2 + 1);
         }
+        else if (!strncmp(a, "--dump-pc=", 10)) {
+            if (npc_dumps >= 64) die("too many --dump-pc");
+            char spec[256];
+            snprintf(spec, sizeof spec, "%s", a + 10);
+            char *c1 = strchr(spec, ':'), *c2 = c1 ? strchr(c1 + 1, ':') : NULL,
+                 *c3 = c2 ? strchr(c2 + 1, ':') : NULL,
+                 *c4 = c3 ? strchr(c3 + 1, ':') : NULL;
+            if (!c1 || !c2 || !c3 || !c4) die("bad --dump-pc (PC:OCCURRENCE:ADDR:SIZE:TAG)");
+            *c1 = 0; *c2 = 0; *c3 = 0; *c4 = 0;
+            struct pc_dump *d = &pc_dumps[npc_dumps++];
+            d->pc = strtoul(spec, NULL, 0);
+            d->occurrence = strtoull(c1 + 1, NULL, 0);
+            d->addr = strtoull(c2 + 1, NULL, 0);
+            d->size = strtoull(c3 + 1, NULL, 0);
+            if (!d->occurrence) die("bad --dump-pc occurrence");
+            snprintf(d->tag, sizeof d->tag, "%s", c4 + 1);
+        }
         else if (!strncmp(a, "--dump-rec=", 11)) {
             if (opt.nrdumps >= 256) die("too many --dump-rec");
             char spec[256];
@@ -1995,6 +2036,7 @@ int main(int argc, char **argv) {
                         ps->prev_ip = (unsigned long)r.rip;
                         ps->prev_valid = 1;
                         trc.steps++;
+                        pc_dump_check(w, &r);
                         {
                             int mw = wp_check(w);
                             if (mw)

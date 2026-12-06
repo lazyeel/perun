@@ -858,3 +858,22 @@ now passes **PERUNST seal → open → run_otp** with native OTP equality and no
 captured direct bytes or native `adi.pb`. Initial pre-loop state genesis,
 source32/auxiliary provenance, complete End and clean/live acceptance remain
 open. Details are in `research-runs/warm-direct-copy-2026-12-06.md`.
+
+---
+
+## 39. Start source-32 stages closed on two lineages — 2026-12-06
+
+`rsegvyrt87` produces the 32-byte warm field during Start. Its measured circuit
+decomposes into **185×31+1**, **3,153+402** and **51×31+1** GP instructions,
+with exact final-store boundaries and identical aligned PCs on two lineages.
+The source buffer links initial → two-pass → final on both. Full GP/frame/
+low+high-heap/RW/source checkpoints pass, and the initial stage also passes with
+a zero source workspace. Static lookup requirements are 1, 9 and 3 pages.
+
+New `--dump-pc=PC:OCCURRENCE:ADDR:SIZE:TAG` instrumentation removes the former
+scheduler-dependent record-index checkpoint error. An invalid record-shifted
+corpus was rejected, not diagnosed as an arithmetic mismatch. Auxiliary 3/23
+fields are not written during Start and remain a separate later boundary;
+inter-stage GP/frame genesis and complete cold Start are not claimed.
+
+Details are in `research-runs/warm-start-source32-2026-12-06.md`.
