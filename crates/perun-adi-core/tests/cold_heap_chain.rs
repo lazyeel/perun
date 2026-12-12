@@ -19,7 +19,9 @@ use perun_adi_core::mixer_genesis::{
     transform_from_pre_planter, transform_planter, MixerGenesisState, DATA_LEN, DEPOT_LEN,
     FRAME_LEN as MIXER_FRAME_LEN, HEAP_LEN,
 };
-use perun_adi_core::preplanter::{apply_frame_genesis, PrePlanterLayout, REQUIRED_FRAME_SEGMENTS};
+use perun_adi_core::preplanter::{
+    apply_genesis, PrePlanterLayout, RELOCATED_RW_WORDS, REQUIRED_FRAME_SEGMENTS,
+};
 use perun_adi_core::spim::Spim;
 use perun_adi_core::start_source32c::transform_start_source32c_pass;
 use std::path::{Path, PathBuf};
@@ -169,13 +171,24 @@ fn mixer_state(bytes: &[u8]) -> MixerGenesisState {
     }
 }
 
-fn assert_non_frame_state(actual: &MixerGenesisState, expected: &MixerGenesisState, label: &str) {
+fn assert_register_heap_depot(
+    actual: &MixerGenesisState,
+    expected: &MixerGenesisState,
+    label: &str,
+) {
     assert!(
         actual.registers == expected.registers
             && actual.heap == expected.heap
-            && actual.depot == expected.depot
-            && actual.data == expected.data,
-        "{label}: non-frame semantic state diverged"
+            && actual.depot == expected.depot,
+        "{label}: register/heap/depot state diverged"
+    );
+}
+
+fn assert_non_frame_state(actual: &MixerGenesisState, expected: &MixerGenesisState, label: &str) {
+    assert_register_heap_depot(actual, expected, label);
+    assert!(
+        actual.data == expected.data,
+        "{label}: relocated RW diverged"
     );
 }
 
@@ -322,7 +335,10 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         for &(start, length) in REQUIRED_FRAME_SEGMENTS {
             exact_frame.frame[start..start + length].fill(0);
         }
-        apply_frame_genesis(
+        for &(offset, _) in RELOCATED_RW_WORDS {
+            exact_frame.data[offset..offset + 8].fill(0);
+        }
+        apply_genesis(
             &mut exact_frame,
             &entropy,
             PrePlanterLayout::CANONICAL_ANDROID,
@@ -330,6 +346,10 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         assert!(
             exact_frame.frame == native_pre.frame,
             "{case}: generated required pre-planter frame bytes diverged"
+        );
+        assert!(
+            exact_frame.data == native_pre.data,
+            "{case}: generated relocated RW words diverged"
         );
         exact_frame.heap = generated_heap;
         transform_from_pre_planter(&mut exact_frame, &spim);
@@ -347,26 +367,27 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
 
         let mut zero_frame = native_pre;
         zero_frame.frame.fill(0);
-        apply_frame_genesis(
+        zero_frame.data.fill(0);
+        apply_genesis(
             &mut zero_frame,
             &entropy,
             PrePlanterLayout::CANONICAL_ANDROID,
         );
         zero_frame.heap = generated_heap;
         transform_from_pre_planter(&mut zero_frame, &spim);
-        assert_non_frame_state(
+        assert_register_heap_depot(
             &zero_frame,
             &expected_final,
-            &format!("{case}/zero-frame pre-to-mixer"),
+            &format!("{case}/zero-frame-rw pre-to-mixer"),
         );
         let mut mixer = zero_frame.to_mixer_state();
         let actual = body_a(&mut mixer);
         assert!(
             actual.as_slice() == &cpim[0x18..0xb8],
-            "{case}: zero-frame genesis -> body-A diverged"
+            "{case}: zero-frame/RW genesis -> body-A diverged"
         );
     }
     eprintln!(
-        "cold Start: 2 same-process lineages, generated heap + 52 frame bytes, zero-frame body-A parity"
+        "cold Start: 2 lineages, generated heap + 52 frame + 224 RW bytes, zero-frame/RW body-A parity"
     );
 }

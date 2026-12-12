@@ -930,3 +930,22 @@ and generating only those 52 bytes also preserves final non-frame state and
 Entry GP and the 224 relocated RW bytes remain explicit semantic inputs;
 digest-word genesis and fully synthetic Apple `ec=0` are still open. Details
 are in `research-runs/preplanter-frame-genesis-2026-12-12.md`.
+
+---
+
+## 42. Required relocated RW generated per layout — 2026-12-12
+
+All **224 required RW bytes** are 28 `R_X86_64_RELATIVE` words. Their file bytes
+are zero; every native runtime value on both unified lineages and the ten-case
+matrix equals `CoreADI_load_base + addend`. `apply_rw_genesis` now reconstructs
+them from structural addends and `PrePlanterLayout.core_adi_base`, without
+embedding relocated values or reading an ELF/capture in production.
+
+On **2/2 same-process lineages**, zeroing and regenerating those 224 bytes
+recovers the complete native RW region and preserves final projected state and
+body-A. Zeroing the entire frame and RW while generating only 52+224 required
+bytes also preserves final registers/heap/depot and **160/160 body-A bytes**.
+
+Entry GP and dynamic high-heap provenance remain open; RBX/R12 were explicitly
+kept out of static lookup data. Details are in
+`research-runs/preplanter-rw-relocations-2026-12-12.md`.

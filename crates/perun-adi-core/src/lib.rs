@@ -35,7 +35,7 @@
 //! * [`mixer_genesis`] -- the measured path from the planter tail to the first
 //!   mixer read, decomposed into repeated and straight-line circuits;
 //! * [`preplanter`] -- entropy/layout genesis of all 52 required pre-planter
-//!   frame bytes;
+//!   frame bytes and 224 relocated RW bytes;
 //! * [`otp`]         -- independent warm-OTP execution with a semantic native
 //!   ABI rather than trace/callee replay;
 //! * [`warm`]        -- compact semantic WarmState construction without heap/RW

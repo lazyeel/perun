@@ -1,13 +1,13 @@
 // Copyright 2026 lazyeel (https://github.com/lazyeel)
 // SPDX-License-Identifier: Apache-2.0
 
-//! Genesis of the 52 pre-planter frame bytes read by the measured Start chain.
+//! Genesis of the 52 pre-planter frame bytes and 224 relocated RW bytes read by
+//! the measured Start chain.
 //!
-//! The remaining frame bytes are semantically inert for that chain and may stay
-//! zero. Six small stores are reconstructed from entropy and an explicit memory
-//! layout; no native frame, Apple image, Bionic executable or subprocess is
-//! consulted. Pointer values are layout inputs because allocator and relocation
-//! addresses are not universal secrets.
+//! The remaining frame/RW bytes are semantically inert for that chain and may
+//! stay zero. Frame stores use entropy and explicit layout pointers; RW words
+//! are reconstructed from `R_X86_64_RELATIVE` addends and the layout load base.
+//! No native frame/RW, Apple image, Bionic executable or subprocess is consulted.
 
 use crate::cold_heap::COLD_HEAP_LEN;
 use crate::mixer_genesis::MixerGenesisState;
@@ -25,6 +25,40 @@ pub const REQUIRED_FRAME_SEGMENTS: &[(usize, usize)] = &[
     (0x3e28, 0x08),
     (0x4e98, 0x08),
 ];
+/// Number of relocated RW bytes read by the same combined path.
+pub const REQUIRED_RW_LEN: usize = 224;
+/// `(RW offset, R_X86_64_RELATIVE addend)` for every required RW word.
+/// Runtime values are `layout.core_adi_base + addend`, not captured pointers.
+pub const RELOCATED_RW_WORDS: &[(usize, u64)] = &[
+    (0x20c8, 0x36d762b2),
+    (0x2128, 0x19960726),
+    (0x21c8, 0x137bd3c2),
+    (0x21f8, 0x04da11e2),
+    (0x2318, 0x2d1428be),
+    (0x2428, 0x2f8271a6),
+    (0x2430, 0x02653b37),
+    (0x2490, 0x6525152b),
+    (0x26d8, 0x08789c46),
+    (0x2768, 0x5c97186e),
+    (0x27c0, 0x6c6e79df),
+    (0x27f8, 0x30b156d2),
+    (0x28a0, 0x7d7b5983),
+    (0x2930, 0x51975357),
+    (0x2a18, 0x358b91de),
+    (0x2b68, 0x4f25aa5e),
+    (0x2bd0, 0x04c5fa13),
+    (0x2c28, 0x14a0a0a6),
+    (0x2c30, 0x67856957),
+    (0x2d08, 0x25b07caa),
+    (0x2de8, 0x36be05ee),
+    (0x2df0, 0x09a2491f),
+    (0x2e58, 0x3f46eff6),
+    (0x2ef0, 0x6645dd3f),
+    (0x2f20, 0x57a65ea3),
+    (0x2f80, 0x3a63b4c7),
+    (0x2ff0, 0x42eb2b3f),
+    (0x3048, 0x52c25352),
+];
 
 /// Relocated addresses used as opaque values by the measured arithmetic.
 /// They select no host call and do not load or execute a native library.
@@ -32,6 +66,7 @@ pub const REQUIRED_FRAME_SEGMENTS: &[(usize, usize)] = &[
 pub struct PrePlanterLayout {
     pub cold_heap_address: u64,
     pub malloc_entry: u64,
+    pub core_adi_base: u64,
 }
 
 impl PrePlanterLayout {
@@ -40,6 +75,7 @@ impl PrePlanterLayout {
     pub const CANONICAL_ANDROID: Self = Self {
         cold_heap_address: 0x7fff_f78a_22a0,
         malloc_entry: 0x7fff_f7b7_6630,
+        core_adi_base: 0x7fff_f767_9000,
     };
 }
 
@@ -79,11 +115,26 @@ pub fn apply_frame_genesis(
         0x11d8,
         &layout.cold_heap_address.to_le_bytes(),
     );
-    store_frame(
-        &mut state.frame,
-        0x168,
-        &layout.malloc_entry.to_le_bytes(),
-    );
+    store_frame(&mut state.frame, 0x168, &layout.malloc_entry.to_le_bytes());
+}
+
+/// Reconstruct every required relocated RW word for the supplied load base.
+/// Unrelated RW bytes are preserved exactly.
+pub fn apply_rw_genesis(state: &mut MixerGenesisState, layout: PrePlanterLayout) {
+    for &(offset, addend) in RELOCATED_RW_WORDS {
+        let value = layout.core_adi_base.wrapping_add(addend);
+        state.data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// Initialize both required semantic regions without consulting native state.
+pub fn apply_genesis(
+    state: &mut MixerGenesisState,
+    entropy: &[u8; ENTROPY_LEN],
+    layout: PrePlanterLayout,
+) {
+    apply_frame_genesis(state, entropy, layout);
+    apply_rw_genesis(state, layout);
 }
 
 #[cfg(test)]
@@ -135,5 +186,37 @@ mod tests {
                 .malloc_entry
                 .to_le_bytes()
         );
+    }
+
+    #[test]
+    fn rw_genesis_uses_the_supplied_load_base() {
+        assert_eq!(RELOCATED_RW_WORDS.len() * 8, REQUIRED_RW_LEN);
+        let mut state = MixerGenesisState::new(
+            [0; 16],
+            vec![0; FRAME_LEN],
+            [0; HEAP_LEN],
+            [0; DEPOT_LEN],
+            [0; DATA_LEN],
+        )
+        .unwrap();
+        let layout = PrePlanterLayout {
+            core_adi_base: 0x1000,
+            ..PrePlanterLayout::CANONICAL_ANDROID
+        };
+        apply_rw_genesis(&mut state, layout);
+        for &(offset, addend) in RELOCATED_RW_WORDS {
+            assert_eq!(
+                &state.data[offset..offset + 8],
+                &0x1000u64.wrapping_add(addend).to_le_bytes()
+            );
+        }
+        for (index, &byte) in state.data.iter().enumerate() {
+            let required = RELOCATED_RW_WORDS
+                .iter()
+                .any(|(start, _)| (*start..*start + 8).contains(&index));
+            if !required {
+                assert_eq!(byte, 0, "unexpected RW write at {index:#x}");
+            }
+        }
     }
 }
