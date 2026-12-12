@@ -34,6 +34,8 @@
 //!   semantic initial state (whose own genesis is tracked separately);
 //! * [`mixer_genesis`] -- the measured path from the planter tail to the first
 //!   mixer read, decomposed into repeated and straight-line circuits;
+//! * [`preplanter`] -- entropy/layout genesis of all 52 required pre-planter
+//!   frame bytes;
 //! * [`otp`]         -- independent warm-OTP execution with a semantic native
 //!   ABI rather than trace/callee replay;
 //! * [`warm`]        -- compact semantic WarmState construction without heap/RW
@@ -148,6 +150,7 @@ pub mod otp;
 pub mod planter;
 mod planter_core;
 mod planter_tables;
+pub mod preplanter;
 pub mod session;
 pub mod sha256;
 pub mod simd_cycles;

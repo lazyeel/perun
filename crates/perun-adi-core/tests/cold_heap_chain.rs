@@ -19,6 +19,7 @@ use perun_adi_core::mixer_genesis::{
     transform_from_pre_planter, transform_planter, MixerGenesisState, DATA_LEN, DEPOT_LEN,
     FRAME_LEN as MIXER_FRAME_LEN, HEAP_LEN,
 };
+use perun_adi_core::preplanter::{apply_frame_genesis, PrePlanterLayout, REQUIRED_FRAME_SEGMENTS};
 use perun_adi_core::spim::Spim;
 use perun_adi_core::start_source32c::transform_start_source32c_pass;
 use std::path::{Path, PathBuf};
@@ -168,7 +169,7 @@ fn mixer_state(bytes: &[u8]) -> MixerGenesisState {
     }
 }
 
-fn assert_projected_state(actual: &MixerGenesisState, expected: &MixerGenesisState, label: &str) {
+fn assert_non_frame_state(actual: &MixerGenesisState, expected: &MixerGenesisState, label: &str) {
     assert!(
         actual.registers == expected.registers
             && actual.heap == expected.heap
@@ -176,6 +177,10 @@ fn assert_projected_state(actual: &MixerGenesisState, expected: &MixerGenesisSta
             && actual.data == expected.data,
         "{label}: non-frame semantic state diverged"
     );
+}
+
+fn assert_projected_state(actual: &MixerGenesisState, expected: &MixerGenesisState, label: &str) {
+    assert_non_frame_state(actual, expected, label);
     let unexpected: Vec<usize> = actual
         .frame
         .iter()
@@ -310,8 +315,58 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
             actual.as_slice() == &cpim[0x18..0xb8],
             "{case}: generated cold heap -> body-A diverged"
         );
+
+        let entropy: [u8; 40] = load("entropy").try_into().unwrap();
+        let native_pre = mixer_state(&load("pre"));
+        let mut exact_frame = native_pre.clone();
+        for &(start, length) in REQUIRED_FRAME_SEGMENTS {
+            exact_frame.frame[start..start + length].fill(0);
+        }
+        apply_frame_genesis(
+            &mut exact_frame,
+            &entropy,
+            PrePlanterLayout::CANONICAL_ANDROID,
+        );
+        assert!(
+            exact_frame.frame == native_pre.frame,
+            "{case}: generated required pre-planter frame bytes diverged"
+        );
+        exact_frame.heap = generated_heap;
+        transform_from_pre_planter(&mut exact_frame, &spim);
+        assert_projected_state(
+            &exact_frame,
+            &expected_final,
+            &format!("{case}/generated-frame pre-to-mixer"),
+        );
+        let mut mixer = exact_frame.to_mixer_state();
+        let actual = body_a(&mut mixer);
+        assert!(
+            actual.as_slice() == &cpim[0x18..0xb8],
+            "{case}: generated pre-frame -> body-A diverged"
+        );
+
+        let mut zero_frame = native_pre;
+        zero_frame.frame.fill(0);
+        apply_frame_genesis(
+            &mut zero_frame,
+            &entropy,
+            PrePlanterLayout::CANONICAL_ANDROID,
+        );
+        zero_frame.heap = generated_heap;
+        transform_from_pre_planter(&mut zero_frame, &spim);
+        assert_non_frame_state(
+            &zero_frame,
+            &expected_final,
+            &format!("{case}/zero-frame pre-to-mixer"),
+        );
+        let mut mixer = zero_frame.to_mixer_state();
+        let actual = body_a(&mut mixer);
+        assert!(
+            actual.as_slice() == &cpim[0x18..0xb8],
+            "{case}: zero-frame genesis -> body-A diverged"
+        );
     }
     eprintln!(
-        "cold heap: 2 same-process lineages, generated 160-byte heaps, post/final checkpoints, 160/160 body-A bytes"
+        "cold Start: 2 same-process lineages, generated heap + 52 frame bytes, zero-frame body-A parity"
     );
 }

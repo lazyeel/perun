@@ -177,7 +177,7 @@ def write_private(root, name, data):
     os.chmod(path, 0o600)
 
 
-def export_case(out, name, root, meta, image):
+def export_case(out, name, root, meta, image, entropy):
     registers = {key: value[1] for key, value in meta.found.items()}
     write_private(out, f"{name}.a.bin", source32_state(root, "source32a", registers["source32a"], 0x7FFFF780F2A4))
     write_private(out, f"{name}.b.bin", source32_state(root, "source32b", registers["source32b"], COLD_ADDRESS + 4))
@@ -208,8 +208,11 @@ def export_case(out, name, root, meta, image):
     cpim = (root / "cap/cpim.bin").read_bytes()
     if len(spim) != 347 or len(cpim) != 276:
         raise ValueError(f"{root}: wrong SPIM/CPIM dimensions")
+    if len(entropy) != 40:
+        raise ValueError(f"{root}: expected 40 controlled entropy bytes")
     write_private(out, f"{name}.spim.bin", spim)
     write_private(out, f"{name}.cpim.bin", cpim)
+    write_private(out, f"{name}.entropy.bin", entropy)
     write_private(out, f"{name}.epoch.bin", struct.pack(">I", 1794997800))
     print(name, "checkpoints", len(meta.found), "d4_window", len(meta.d4_rows),
           "pre_heap_input", "zeroed", "cpim_bytes", len(cpim))
@@ -220,6 +223,8 @@ def main():
     parser.add_argument("--case1", required=True, help="name=unified-capture-directory")
     parser.add_argument("--case2", required=True, help="name=unified-capture-directory")
     parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--entropy1-hex", required=True)
+    parser.add_argument("--entropy2-hex", required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     name1, root1 = args.case1.split("=", 1)
@@ -229,8 +234,8 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     os.chmod(args.out, 0o700)
     image = args.image.read_bytes()
-    export_case(args.out, name1, root1, first, image)
-    export_case(args.out, name2, root2, second, image)
+    export_case(args.out, name1, root1, first, image, bytes.fromhex(args.entropy1_hex))
+    export_case(args.out, name2, root2, second, image, bytes.fromhex(args.entropy2_hex))
     print("aligned_pc_records", count, "pc_sha256", digest, "exact_stream_equality", True)
 
 

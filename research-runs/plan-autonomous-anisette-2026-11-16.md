@@ -905,3 +905,28 @@ lineages**. Pre-planter GP/frame/RW/depot and the D4 31-byte input still require
 genesis, so fully synthetic Apple `ec=0` is not yet claimed.
 
 Details are in `research-runs/cold-heap-chain-2026-12-06.md`.
+
+---
+
+## 41. Required pre-planter frame genesis closed — 2026-12-12
+
+A combined pre-planter→first-mixer read-before-write census establishes the
+actual initial boundary: **52 frame + 160 heap + 224 relocated RW bytes**, not
+the older post-planter-only 1,276/96 set. Both lineages have identical
+normalized offsets and producer RVAs. PC periodicity was measured first; no
+monolithic Start lift was added.
+
+All 52 frame bytes now have independent producers: sixteen from the existing
+session KDF, four pointer/layout words, one opcode-derived allocation scalar and
+one immediate. `preplanter::apply_frame_genesis` accepts entropy and an explicit
+`PrePlanterLayout`, so allocator/relocation addresses are not treated as
+universal secrets or used for native calls.
+
+On **2/2 same-process lineages**, zeroing and regenerating the 52 bytes recovers
+the exact native frame and final projected checkpoint. Zeroing the entire frame
+and generating only those 52 bytes also preserves final non-frame state and
+**160/160 body-A bytes**. The 160-byte heap remains generated as in §40.
+
+Entry GP and the 224 relocated RW bytes remain explicit semantic inputs;
+digest-word genesis and fully synthetic Apple `ec=0` are still open. Details
+are in `research-runs/preplanter-frame-genesis-2026-12-12.md`.
