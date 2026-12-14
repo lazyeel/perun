@@ -969,3 +969,20 @@ after the old `body_a` on both lineages). Nine 2,546-PC mixer periods repeat;
 the tenth diverges after 306 instructions, so depot equality is not misreported
 as complete GP replay. Details are in
 `research-runs/digest-stage-circuit-2026-12-14.md`.
+
+---
+
+## 44. Digest-stage ABI canonicalized to eight words + RBP — 2026-12-14
+
+Stage-local read-before-write shows that the full 149-instruction circuit needs
+only `RCX/RDX/R8/R14`, RBP geometry and 32 frame bytes; no initial depot byte is
+read. `RBP-0xC0` is the existing `a8` input, not a new secret, and the encoded
+depot base is derived from the first store opcode.
+
+`DigestStageState::from_digest_inputs` zeros every unrelated GP/frame byte.
+`generate_body_and_digest_from_inputs` now requires only the eight channel words
+and RBP. A hermetic gate matches the compact digest formula, and **2/2 native
+lineages** match every required canonical field plus generated body-A and all
+32 digest bytes. This retires the apparent 762-byte bridge; only upstream
+provenance of the eight words remains. Details are in
+`research-runs/digest-input-abi-2026-12-14.md`.

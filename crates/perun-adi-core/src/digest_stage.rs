@@ -27,6 +27,17 @@ pub fn generate_body_and_digest(
     (body, digest)
 }
 
+/// Compact entry ABI for callers that have the eight digest channel words.
+/// Every other stage register/frame byte is initialized to zero.
+pub fn generate_body_and_digest_from_inputs(
+    mixer: &mut crate::mixer::MixerState,
+    inputs: &crate::digest::DigestInputs,
+    rbp: u64,
+) -> ([u8; 160], [u8; DIGEST_LEN]) {
+    let mut stage = DigestStageState::from_digest_inputs(inputs, rbp);
+    generate_body_and_digest(mixer, &mut stage)
+}
+
 #[derive(Clone)]
 pub struct DigestStageState {
     pub registers: [u64; 16],
@@ -46,6 +57,36 @@ impl core::fmt::Display for InvalidDigestStageFrame {
 impl std::error::Error for InvalidDigestStageFrame {}
 
 impl DigestStageState {
+    /// Construct the complete stage state from the eight digest channel words.
+    /// RBP controls only frame geometry. The depot starts empty and is normally
+    /// replaced by `generate_body_and_digest`; unrelated GP/frame bytes are zero.
+    pub fn from_digest_inputs(inputs: &crate::digest::DigestInputs, rbp: u64) -> Self {
+        fn store(frame: &mut [u8], displacement: usize, value: u64) {
+            let at = 0x5000 - displacement;
+            frame[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut registers = [0u64; 16];
+        registers[2] = u64::from(inputs.a0);
+        registers[3] = u64::from(inputs.a4);
+        registers[6] = rbp;
+        registers[8] = u64::from(inputs.bc);
+        registers[14] = u64::from(inputs.ac);
+        let mut frame = vec![0; FRAME_LEN];
+        let encoded_depot = DEPOT_ADDRESS
+            .wrapping_add(0xa5)
+            .wrapping_sub(0xa879_896b_fa03_9870);
+        store(&mut frame, 0x368, encoded_depot);
+        store(&mut frame, 0xc0, u64::from(inputs.a8));
+        store(&mut frame, 0xb8, u64::from(inputs.b0));
+        store(&mut frame, 0x68, u64::from(inputs.b8));
+        store(&mut frame, 0x40, u64::from(inputs.b4));
+        Self {
+            registers,
+            frame,
+            depot: [0; DEPOT_LEN],
+        }
+    }
+
     pub fn new(
         registers: [u64; 16],
         frame: Vec<u8>,
@@ -65,6 +106,7 @@ impl DigestStageState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::digest::DigestInputs;
     use crate::mixer::MixerState;
     use std::path::{Path, PathBuf};
 
@@ -114,6 +156,40 @@ mod tests {
         assert!(actual.depot == expected.depot, "{case}: depot mismatch");
     }
 
+    fn native_digest_inputs(state: &DigestStageState) -> DigestInputs {
+        let word = |displacement: usize| {
+            let at = 0x5000 - displacement;
+            u64::from_le_bytes(state.frame[at..at + 8].try_into().unwrap()) as u32
+        };
+        DigestInputs {
+            a0: state.registers[2] as u32,
+            a4: state.registers[3] as u32,
+            a8: word(0xc0),
+            ac: state.registers[14] as u32,
+            b0: word(0xb8),
+            b4: word(0x40),
+            b8: word(0x68),
+            bc: state.registers[8] as u32,
+        }
+    }
+
+    #[test]
+    fn canonical_inputs_match_the_compact_digest_formula() {
+        let inputs = DigestInputs {
+            a0: 0x0102_0304,
+            a4: 0x1111_1111,
+            a8: 0x1212_1212,
+            ac: 0x1313_1313,
+            b0: 0x1414_1414,
+            b4: 0x1515_1515,
+            b8: 0x1616_1616,
+            bc: 0x1717_1717,
+        };
+        let mut state = DigestStageState::from_digest_inputs(&inputs, 0x7fff_ffff_8000);
+        let actual = transform_digest_stage(&mut state);
+        assert_eq!(actual, crate::digest::generate_digest(&inputs));
+    }
+
     #[test]
     fn state_rejects_a_truncated_frame() {
         assert!(DigestStageState::new([0; 16], vec![0; 15], [0; DEPOT_LEN]).is_err());
@@ -130,6 +206,22 @@ mod tests {
             assert_eq!(cpim.len(), 0x114);
             let mut mixer = load_mixer(&root, case);
             let (mut state, expected) = load_pair(&root, case);
+            let inputs = native_digest_inputs(&state);
+            let rbp = state.registers[6];
+            let canonical = DigestStageState::from_digest_inputs(&inputs, rbp);
+            for index in [2usize, 3, 8, 14] {
+                assert_eq!(
+                    canonical.registers[index], state.registers[index],
+                    "{case}: compact digest GP[{index}] boundary"
+                );
+            }
+            for (displacement, width) in [(0x368usize, 8usize), (0xc0, 16), (0x68, 8), (0x40, 8)] {
+                let at = 0x5000 - displacement;
+                assert!(
+                    canonical.frame[at..at + width] == state.frame[at..at + width],
+                    "{case}: compact digest frame boundary at {displacement:#x}"
+                );
+            }
             let native_depot = state.depot;
             state.depot = [0; DEPOT_LEN];
             let (body, digest) = generate_body_and_digest(&mut mixer, &mut state);
@@ -147,6 +239,15 @@ mod tests {
             assert!(
                 digest.as_slice() == &cpim[0xb8..0xd8],
                 "{case}: digest mismatch"
+            );
+
+            let mut compact_mixer = load_mixer(&root, case);
+            let (compact_body, compact_digest) =
+                generate_body_and_digest_from_inputs(&mut compact_mixer, &inputs, rbp);
+            assert!(compact_body == body, "{case}: compact body-A mismatch");
+            assert!(
+                compact_digest == digest,
+                "{case}: compact digest ABI mismatch"
             );
         }
         eprintln!(
