@@ -36,6 +36,8 @@
 //!   mixer read, decomposed into repeated and straight-line circuits;
 //! * [`preplanter`] -- entropy/layout genesis of all 52 required pre-planter
 //!   frame bytes and 224 relocated RW bytes;
+//! * [`digest_stage`] -- the complete 149-instruction, 32-store digest-zone
+//!   circuit over a generated body-A depot;
 //! * [`otp`]         -- independent warm-OTP execution with a semantic native
 //!   ABI rather than trace/callee replay;
 //! * [`warm`]        -- compact semantic WarmState construction without heap/RW
@@ -83,6 +85,9 @@ pub mod conveyor;
 pub mod cpim;
 pub mod cpim_engine;
 pub mod digest;
+pub mod digest_stage;
+mod digest_stage_core;
+mod digest_stage_tables;
 pub mod early_series;
 pub mod early_zone;
 pub mod end_final4;

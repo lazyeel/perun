@@ -949,3 +949,23 @@ bytes also preserves final registers/heap/depot and **160/160 body-A bytes**.
 Entry GP and dynamic high-heap provenance remain open; RBX/R12 were explicitly
 kept out of static lookup data. Details are in
 `research-runs/preplanter-rw-relocations-2026-12-12.md`.
+
+---
+
+## 43. Complete digest stage consumes generated body-A depot — 2026-12-14
+
+A new two-lineage stream proves the complete digest boundary: **149 straight-line
+instructions**, all **32 byte stores**, final `0xFC162`, and zero static lookup
+pages. An earlier `0xFC110` candidate was rejected because it omitted B9/BD/BE;
+those stores close at `0xFC124/0xFC142/0xFC15F`.
+
+`generate_body_and_digest` links the existing Rust mixer to the generated digest
+core without a captured depot or store-time tape. On **2/2 same-process
+lineages**, zeroing the stage depot and regenerating it from `MixerState`
+preserves full final GP/frame/depot checkpoints and all **32/32 digest bytes**.
+
+Digest-stage GP/frame still requires a bridge (762 differing frame positions
+after the old `body_a` on both lineages). Nine 2,546-PC mixer periods repeat;
+the tenth diverges after 306 instructions, so depot equality is not misreported
+as complete GP replay. Details are in
+`research-runs/digest-stage-circuit-2026-12-14.md`.
