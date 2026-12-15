@@ -986,3 +986,20 @@ lineages** match every required canonical field plus generated body-A and all
 32 digest bytes. This retires the apparent 762-byte bridge; only upstream
 provenance of the eight words remains. Details are in
 `research-runs/digest-input-abi-2026-12-14.md`.
+
+---
+
+## 45. Pre-planter entry GP canonicalized to RBP — 2026-12-15
+
+Independent zero mutations on both lineages show that every entry GP except RBP
+can be zeroed without changing **160/160 body-A bytes**; RSP and the dynamic
+high-heap/CFF values are not output-required. Static read-before-write was not
+mistaken for output necessity.
+
+`apply_canonical_genesis` now generates the 52 frame bytes and 28 relocated RW
+words and then preserves only RBP. The default private gate verifies that ABI
+on **2/2 same-process lineages**, including final heap/depot and body-A, without
+claiming final native GP equality. An opt-in census reproduces all sixteen
+individual mutations. Earlier cold-field inputs and the eight digest channel
+words still require upstream provenance. Details are in
+`research-runs/preplanter-gp-abi-2026-12-15.md`.

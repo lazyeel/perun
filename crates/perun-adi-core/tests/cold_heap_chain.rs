@@ -20,7 +20,8 @@ use perun_adi_core::mixer_genesis::{
     FRAME_LEN as MIXER_FRAME_LEN, HEAP_LEN,
 };
 use perun_adi_core::preplanter::{
-    apply_genesis, PrePlanterLayout, RELOCATED_RW_WORDS, REQUIRED_FRAME_SEGMENTS,
+    apply_canonical_genesis, apply_genesis, PrePlanterLayout, RELOCATED_RW_WORDS,
+    REQUIRED_FRAME_SEGMENTS,
 };
 use perun_adi_core::spim::Spim;
 use perun_adi_core::start_source32c::transform_start_source32c_pass;
@@ -386,8 +387,59 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
             actual.as_slice() == &cpim[0x18..0xb8],
             "{case}: zero-frame/RW genesis -> body-A diverged"
         );
+
+        let mut canonical = mixer_state(&load("pre"));
+        canonical.frame.fill(0);
+        canonical.data.fill(0);
+        apply_canonical_genesis(
+            &mut canonical,
+            &entropy,
+            PrePlanterLayout::CANONICAL_ANDROID,
+        );
+        let rbp = canonical.registers[6];
+        for (index, &value) in canonical.registers.iter().enumerate() {
+            assert_eq!(value, if index == 6 { rbp } else { 0 });
+        }
+        canonical.heap = generated_heap;
+        transform_from_pre_planter(&mut canonical, &spim);
+        assert!(
+            canonical.heap == expected_final.heap && canonical.depot == expected_final.depot,
+            "{case}: canonical GP ABI changed final heap/depot"
+        );
+        let mut mixer = canonical.to_mixer_state();
+        let actual = body_a(&mut mixer);
+        assert!(
+            actual.as_slice() == &cpim[0x18..0xb8],
+            "{case}: canonical GP ABI -> body-A diverged"
+        );
+
+        if std::env::var_os("PERUN_PREPLANTER_GP_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for index in 0..16 {
+                let mut probe = mixer_state(&load("pre"));
+                probe.frame.fill(0);
+                probe.data.fill(0);
+                apply_genesis(&mut probe, &entropy, PrePlanterLayout::CANONICAL_ANDROID);
+                probe.heap = generated_heap;
+                probe.registers[index] = 0;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut candidate = probe;
+                    transform_from_pre_planter(&mut candidate, &spim);
+                    let mut mixer = candidate.to_mixer_state();
+                    body_a(&mut mixer)
+                }));
+                let outcome = match result {
+                    Ok(actual) if actual.as_slice() == &cpim[0x18..0xb8] => "match",
+                    Ok(_) => "body-A mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
     }
     eprintln!(
-        "cold Start: 2 lineages, generated heap + 52 frame + 224 RW bytes, zero-frame/RW body-A parity"
+        "cold Start: 2 lineages, generated heap/frame/RW, RBP-only entry GP, 160/160 body-A bytes"
     );
 }

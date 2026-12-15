@@ -137,6 +137,25 @@ pub fn apply_genesis(
     apply_rw_genesis(state, layout);
 }
 
+/// Canonicalize the pre-planter GP ABI measured by independent zero mutations.
+/// Only RBP is required for downstream body-A; RSP and all other GP values may
+/// be zero. This does not claim equality of the final native register file.
+pub fn canonicalize_entry_registers(state: &mut MixerGenesisState) {
+    let rbp = state.registers[6];
+    state.registers = [0; 16];
+    state.registers[6] = rbp;
+}
+
+/// Initialize all required semantic inputs and use the minimal entry GP ABI.
+pub fn apply_canonical_genesis(
+    state: &mut MixerGenesisState,
+    entropy: &[u8; ENTROPY_LEN],
+    layout: PrePlanterLayout,
+) {
+    apply_genesis(state, entropy, layout);
+    canonicalize_entry_registers(state);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +205,22 @@ mod tests {
                 .malloc_entry
                 .to_le_bytes()
         );
+    }
+
+    #[test]
+    fn canonical_gp_abi_preserves_only_rbp() {
+        let mut state = MixerGenesisState::new(
+            [0x55; 16],
+            vec![0; FRAME_LEN],
+            [0; HEAP_LEN],
+            [0; DEPOT_LEN],
+            [0; DATA_LEN],
+        )
+        .unwrap();
+        canonicalize_entry_registers(&mut state);
+        for (index, &value) in state.registers.iter().enumerate() {
+            assert_eq!(value, if index == 6 { 0x55 } else { 0 });
+        }
     }
 
     #[test]
