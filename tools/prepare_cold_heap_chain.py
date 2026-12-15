@@ -42,6 +42,8 @@ PC_F8 = LIB_BASE + 0xCFF1A
 PC_PRE = LIB_BASE + 0xDD511
 PC_POST = LIB_BASE + 0xE26E1
 PC_FINAL = LIB_BASE + 0xE6B54
+PC_DIGEST = LIB_BASE + 0xFBDDE
+PC_DIGEST_FINAL = LIB_BASE + 0xFC162
 TARGETS = {
     "source32a": (PC_A, 1),
     "source32b": (PC_B, 1),
@@ -54,12 +56,18 @@ TARGETS = {
     "post": (PC_POST, 1),
     "final": (PC_FINAL, 1),
 }
-WATCH = {pc for pc, _ in TARGETS.values()}
+DIGEST_TARGETS = {
+    "digest": (PC_DIGEST, 1),
+    "digest_final": (PC_DIGEST_FINAL, 1),
+}
+WATCH = {pc for pc, _ in (TARGETS | DIGEST_TARGETS).values()}
 
 
 class TraceMetadata:
-    def __init__(self, name):
+    def __init__(self, name, include_digest):
         self.name = name
+        self.include_digest = include_digest
+        self.targets = TARGETS | DIGEST_TARGETS if include_digest else TARGETS
         self.seen = {pc: 0 for pc in WATCH}
         self.found = {}
         self.d4_rows = []
@@ -69,7 +77,7 @@ class TraceMetadata:
         registers = struct.unpack_from("<16Q", record, 8)
         if ip in WATCH:
             self.seen[ip] += 1
-            for name, (pc, occurrence) in TARGETS.items():
+            for name, (pc, occurrence) in self.targets.items():
                 if ip == pc and self.seen[ip] == occurrence:
                     if name in self.found:
                         raise ValueError(f"{self.name}: duplicate checkpoint {name}")
@@ -79,7 +87,7 @@ class TraceMetadata:
             self.d4_rows.append((ip, registers))
 
     def finish(self, record_count):
-        missing = sorted(set(TARGETS) - set(self.found))
+        missing = sorted(set(self.targets) - set(self.found))
         if missing:
             raise ValueError(f"{self.name}: missing checkpoints {missing}")
         if len(self.d4_rows) != 226:
@@ -90,15 +98,41 @@ class TraceMetadata:
             raise ValueError(f"{self.name}: wrong post-planter boundary")
         if self.found["final"][0] != self.found["pre"][0] + 401311:
             raise ValueError(f"{self.name}: wrong first-mixer boundary")
-        if self.found["final"][0] + 1 != record_count:
+        if self.include_digest:
+            if self.found["digest"][0] != self.found["final"][0] + 75229:
+                raise ValueError(f"{self.name}: wrong digest-entry boundary")
+            if self.found["digest_final"][0] != self.found["final"][0] + 75378:
+                raise ValueError(f"{self.name}: wrong digest-final boundary")
+            if self.found["digest_final"][0] + 1 != record_count:
+                raise ValueError(f"{self.name}: records follow the digest boundary")
+        elif self.found["final"][0] + 1 != record_count:
             raise ValueError(f"{self.name}: records follow the final boundary")
 
 
-def scan_pair(path1, path2):
-    first, second = TraceMetadata(path1.parent.name), TraceMetadata(path2.parent.name)
+def find_pc(path, pc):
+    with path.open("rb") as handle:
+        index = 0
+        while True:
+            record = handle.read(REC)
+            if not record:
+                raise ValueError(f"{path}: alignment PC {pc:#x} not found")
+            if len(record) != REC:
+                raise ValueError(f"{path}: truncated alignment record")
+            if struct.unpack_from("<Q", record)[0] == pc:
+                return index
+            index += 1
+
+
+def scan_pair(path1, path2, align_source32a, include_digest):
+    first = TraceMetadata(path1.parent.name, include_digest)
+    second = TraceMetadata(path2.parent.name, include_digest)
     digest = hashlib.sha256()
     count = 0
+    start1 = find_pc(path1, PC_A) if align_source32a else 0
+    start2 = find_pc(path2, PC_A) if align_source32a else 0
     with path1.open("rb") as left, path2.open("rb") as right:
+        left.seek(start1 * REC)
+        right.seek(start2 * REC)
         while True:
             a, b = left.read(REC), right.read(REC)
             if not a and not b:
@@ -171,13 +205,21 @@ def mixer_state(root, stem, registers, zero_heap=False):
     return struct.pack("<16Q", *registers) + frame + selected_heap + depot + data
 
 
+def digest_state(root, stem, registers):
+    stack, heap, _ = memories(root, stem)
+    rbp = registers[6]
+    frame = window(stack, STACK_BASE, rbp - 0x5000, 0x6000, f"{stem} digest frame")
+    depot = window(heap, HEAP_BASE, DEPOT_ADDRESS, DEPOT_LEN, f"{stem} digest depot")
+    return struct.pack("<16Q", *registers) + frame + depot
+
+
 def write_private(root, name, data):
     path = root / name
     path.write_bytes(data)
     os.chmod(path, 0o600)
 
 
-def export_case(out, name, root, meta, image, entropy):
+def export_case(out, name, root, meta, image, entropy, include_digest):
     registers = {key: value[1] for key, value in meta.found.items()}
     write_private(out, f"{name}.a.bin", source32_state(root, "source32a", registers["source32a"], 0x7FFFF780F2A4))
     write_private(out, f"{name}.b.bin", source32_state(root, "source32b", registers["source32b"], COLD_ADDRESS + 4))
@@ -201,6 +243,10 @@ def export_case(out, name, root, meta, image, entropy):
     write_private(out, f"{name}.pre.bin", mixer_state(root, "pre", registers["pre"], zero_heap=True))
     write_private(out, f"{name}.post.bin", mixer_state(root, "post", registers["post"]))
     write_private(out, f"{name}.final.bin", mixer_state(root, "final", registers["final"]))
+    if include_digest:
+        initial = digest_state(root, "digest", registers["digest"])
+        expected = digest_state(root, "digest_final", registers["digest_final"])
+        write_private(out, f"{name}.digest.bin", initial + expected)
     pre_heap = (root / "pre_heap.bin").read_bytes()
     native_heap = window(pre_heap, HEAP_BASE, COLD_ADDRESS, COLD_LEN, "expected pre-planter heap")
     write_private(out, f"{name}.heap.bin", native_heap)
@@ -225,17 +271,22 @@ def main():
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--entropy1-hex", required=True)
     parser.add_argument("--entropy2-hex", required=True)
+    parser.add_argument("--align-source32a", action="store_true")
+    parser.add_argument("--digest", action="store_true")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     name1, root1 = args.case1.split("=", 1)
     name2, root2 = args.case2.split("=", 1)
     root1, root2 = Path(root1), Path(root2)
-    first, second, count, digest = scan_pair(root1 / "unified.trace.bin", root2 / "unified.trace.bin")
+    first, second, count, digest = scan_pair(
+        root1 / "unified.trace.bin", root2 / "unified.trace.bin",
+        args.align_source32a, args.digest,
+    )
     args.out.mkdir(parents=True, exist_ok=True)
     os.chmod(args.out, 0o700)
     image = args.image.read_bytes()
-    export_case(args.out, name1, root1, first, image, bytes.fromhex(args.entropy1_hex))
-    export_case(args.out, name2, root2, second, image, bytes.fromhex(args.entropy2_hex))
+    export_case(args.out, name1, root1, first, image, bytes.fromhex(args.entropy1_hex), args.digest)
+    export_case(args.out, name2, root2, second, image, bytes.fromhex(args.entropy2_hex), args.digest)
     print("aligned_pc_records", count, "pc_sha256", digest, "exact_stream_equality", True)
 
 

@@ -1003,3 +1003,23 @@ claiming final native GP equality. An opt-in census reproduces all sixteen
 individual mutations. Earlier cold-field inputs and the eight digest channel
 words still require upstream provenance. Details are in
 `research-runs/preplanter-gp-abi-2026-12-15.md`.
+
+---
+
+## 46. Linked cold-Start chain reproduces complete CPIM — 2026-12-15
+
+A new twelve-checkpoint same-process corpus covers all cold stages through the
+complete digest final boundary. Seven early wrapper/libc records differ before
+source32a; the following **957,298 PCs are exactly equal** on both lineages, so
+the measured circuits remain aligned without hiding that wrapper difference.
+
+`generate_cpim_from_cold_state` now links generated cold fields, the 52-byte
+frame, 28 relocated RW words, RBP-only entry ABI, planter/post-planter mixer,
+body-A depot, the canonical eight-word digest ABI and session16. On **2/2
+lineages** it reproduces **276/276 CPIM bytes**, with captured CPIM used only as
+an expected oracle.
+
+This is not yet fully synthetic Apple acceptance: earlier cold-field state,
+the D4 31-byte allocator-state input, eight digest-word provenance and
+auxiliary fields remain explicit. Details are in
+`research-runs/cold-cpim-chain-2026-12-15.md`.

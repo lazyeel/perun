@@ -10,6 +10,7 @@ use perun_adi_core::cold_stages::{
     transform_cold_d4, transform_cold_f8, ColdStageState, COLD_LEN, FRAME_LEN as COLD_FRAME_LEN,
     INPUT_LEN,
 };
+use perun_adi_core::digest::DigestInputs;
 use perun_adi_core::end_source32a::{transform_source32a, Source32aState};
 use perun_adi_core::end_source32b::{transform_source32b, Source32bState};
 use perun_adi_core::end_source32c::Source32cState;
@@ -24,6 +25,7 @@ use perun_adi_core::preplanter::{
     REQUIRED_FRAME_SEGMENTS,
 };
 use perun_adi_core::spim::Spim;
+use perun_adi_core::start::{generate_cpim_from_cold_state, ColdStartInputs};
 use perun_adi_core::start_source32c::transform_start_source32c_pass;
 use std::path::{Path, PathBuf};
 
@@ -172,6 +174,27 @@ fn mixer_state(bytes: &[u8]) -> MixerGenesisState {
     }
 }
 
+fn digest_inputs(bytes: &[u8]) -> DigestInputs {
+    const STATE_LEN: usize = 128 + MIXER_FRAME_LEN + DEPOT_LEN;
+    assert!(bytes.len() >= STATE_LEN);
+    let frame = &bytes[128..128 + MIXER_FRAME_LEN];
+    let word = |displacement: usize| {
+        let at = 0x5000 - displacement;
+        u64::from_le_bytes(frame[at..at + 8].try_into().unwrap()) as u32
+    };
+    let registers = registers(bytes);
+    DigestInputs {
+        a0: registers[2] as u32,
+        a4: registers[3] as u32,
+        a8: word(0xc0),
+        ac: registers[14] as u32,
+        b0: word(0xb8),
+        b4: word(0x40),
+        b8: word(0x68),
+        bc: registers[8] as u32,
+    }
+}
+
 fn assert_register_heap_depot(
     actual: &MixerGenesisState,
     expected: &MixerGenesisState,
@@ -219,6 +242,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         eprintln!("PERUN_COLD_HEAP_CHAIN_DIR unset -- skipping the private cold-heap chain");
         return;
     };
+    let mut complete_cpim = 0usize;
     for case in ["case1", "case2"] {
         let load = |suffix: &str| read(&root.join(format!("{case}.{suffix}.bin")));
 
@@ -413,6 +437,24 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
             "{case}: canonical GP ABI -> body-A diverged"
         );
 
+        if root.join(format!("{case}.digest.bin")).exists() {
+            let digest = digest_inputs(&load("digest"));
+            let actual_cpim = generate_cpim_from_cold_state(ColdStartInputs {
+                spim: spim.clone(),
+                entropy,
+                layout: PrePlanterLayout::CANONICAL_ANDROID,
+                mixer: mixer_state(&load("pre")),
+                fields: fields.clone(),
+                epoch,
+                digest,
+            });
+            assert!(
+                actual_cpim.as_slice() == cpim.as_slice(),
+                "{case}: complete cold-Start CPIM diverged"
+            );
+            complete_cpim += 1;
+        }
+
         if std::env::var_os("PERUN_PREPLANTER_GP_CENSUS").is_some() {
             let previous_hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(|_| {}));
@@ -440,6 +482,6 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         }
     }
     eprintln!(
-        "cold Start: 2 lineages, generated heap/frame/RW, RBP-only entry GP, 160/160 body-A bytes"
+        "cold Start: 2 lineages, generated heap/frame/RW, RBP-only entry GP, 160/160 body-A bytes; complete CPIM={complete_cpim}/2"
     );
 }
