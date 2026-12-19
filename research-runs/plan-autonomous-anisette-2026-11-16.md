@@ -1046,3 +1046,22 @@ inputs=4`) and still reproduces **276/276 CPIM bytes on 2/2 lineages**. Earlier
 stage genesis, the A seed producer, D4 allocator input, digest-word provenance
 and live Apple acceptance remain open. Details are in
 `research-runs/source60-inputs-and-warm-link-2026-12-19.md`.
+
+---
+
+## 48. Source60 seed producer generated — 2026-12-19
+
+The sixteen bytes read by source60-input stage A are produced by a measured
+**3,366-instruction straight-line fall-through circuit** from `0xC8A6C` through
+`0xCBE8B`, stopping before `0xCBE8E`. It has no call/jump, identical PCs on both
+lineages, and writes each seed offset exactly once. Its state is GP +
+`0x4500` frame + `0x2800` high heap + `0x5000` relocated RW + 60-byte output;
+it uses eight static lookup pages and passes full checkpoints on **2/2
+lineages**.
+
+`generate_source60_input_from_seed` installs the generated seed into a zeroed
+stage-A workspace and executes the linked A→B→C→D handoff. The complete cold
+gate now reports `generated independent inputs=6` and **276/276 CPIM bytes on
+2/2 lineages**. The previous buffer's first sixteen bytes remain the seed
+circuit's explicit input boundary. Details are in
+`research-runs/source60-seed-circuit-2026-12-19.md`.

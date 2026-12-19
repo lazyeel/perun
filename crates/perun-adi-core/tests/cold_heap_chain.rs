@@ -24,7 +24,10 @@ use perun_adi_core::preplanter::{
     apply_canonical_genesis, apply_genesis, PrePlanterLayout, RELOCATED_RW_WORDS,
     REQUIRED_FRAME_SEGMENTS,
 };
-use perun_adi_core::source60_inputs::{generate_source60_input, Source60InputState};
+use perun_adi_core::source60_inputs::{
+    generate_source60_input, generate_source60_input_from_seed, Source60InputState,
+};
+use perun_adi_core::source60_seed::Source60SeedState;
 use perun_adi_core::spim::Spim;
 use perun_adi_core::start::{generate_cpim_from_cold_state, ColdStartInputs};
 use perun_adi_core::start_source32c::transform_start_source32c_pass;
@@ -214,6 +217,24 @@ fn load_source60_quadruple(
     (load("a"), load("b"), load("c"), load("d"))
 }
 
+fn load_source60_seed_initial(root: &Path, case: &str) -> Source60SeedState {
+    const STATE_LEN: usize = 128 + 0x4500 + 0x2800 + 0x5000 + 0x3c;
+    let bytes = read(&root.join(format!("{case}.bin")));
+    assert_eq!(bytes.len(), 2 * STATE_LEN);
+    let bytes = &bytes[..STATE_LEN];
+    let frame_at = 128;
+    let high_at = frame_at + 0x4500;
+    let data_at = high_at + 0x2800;
+    let output_at = data_at + 0x5000;
+    Source60SeedState {
+        registers: registers(bytes),
+        frame: bytes[frame_at..high_at].to_vec(),
+        high: bytes[high_at..data_at].try_into().unwrap(),
+        data: bytes[data_at..output_at].try_into().unwrap(),
+        output: bytes[output_at..].try_into().unwrap(),
+    }
+}
+
 fn cold_stage(bytes: &[u8]) -> ColdStageState {
     assert_eq!(bytes.len(), COLD_STAGE_STATE_LEN);
     let frame_at = 128;
@@ -316,6 +337,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
     let mut generated_inputs = 0usize;
     let warm_root = std::env::var_os("PERUN_WARM_SOURCE32_DIR").map(PathBuf::from);
     let source60_inputs_root = std::env::var_os("PERUN_SOURCE60_INPUTS_DIR").map(PathBuf::from);
+    let source60_seed_root = std::env::var_os("PERUN_SOURCE60_SEED_DIR").map(PathBuf::from);
     for case in ["case1", "case2"] {
         let load = |suffix: &str| read(&root.join(format!("{case}.{suffix}.bin")));
 
@@ -375,8 +397,20 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         if let Some(inputs_root) = source60_inputs_root.as_deref() {
             let (mut input_a, mut input_b, mut input_c, mut input_d) =
                 load_source60_quadruple(inputs_root, case);
-            let generated_input =
-                generate_source60_input(&mut input_a, &mut input_b, &mut input_c, &mut input_d);
+            let generated_input = if let Some(seed_root) = source60_seed_root.as_deref() {
+                let mut seed = load_source60_seed_initial(seed_root, case);
+                let generated = generate_source60_input_from_seed(
+                    &mut seed,
+                    &mut input_a,
+                    &mut input_b,
+                    &mut input_c,
+                    &mut input_d,
+                );
+                generated_inputs += 1;
+                generated
+            } else {
+                generate_source60_input(&mut input_a, &mut input_b, &mut input_c, &mut input_d)
+            };
             assert!(
                 generated_input == source60_state.source,
                 "{case}: generated source60 input != captured source60 input"

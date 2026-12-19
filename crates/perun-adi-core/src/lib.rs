@@ -23,6 +23,8 @@
 //! * [`start_source24`] -- the exact 24-store Start instance of the measured
 //!   42-instruction source circuit;
 //! * [`start_source32c`] -- the two 488-instruction Start source-32c passes;
+//! * [`source60_seed`] -- the straight-line producer of the 16-byte seed read
+//!   by source60-input stage A;
 //! * [`source60_inputs`] -- the four linked producers of the independent
 //!   60-byte Start source input;
 //! * [`cold_stages`] -- the small D4/F8 cold-heap circuits with exact final-store
@@ -170,6 +172,9 @@ mod source60_input_c_tables;
 mod source60_input_d_core;
 mod source60_input_d_tables;
 pub mod source60_inputs;
+pub mod source60_seed;
+mod source60_seed_core;
+mod source60_seed_tables;
 pub mod spim;
 pub mod start;
 pub mod start_source24;
