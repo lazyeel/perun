@@ -1023,3 +1023,26 @@ This is not yet fully synthetic Apple acceptance: earlier cold-field state,
 the D4 31-byte allocator-state input, eight digest-word provenance and
 auxiliary fields remain explicit. Details are in
 `research-runs/cold-cpim-chain-2026-12-15.md`.
+
+---
+
+## 47. Warm and source60 independent inputs generated — 2026-12-19
+
+Write provenance shows that cold `source32a` consumes the already measured warm
+source32 field. With corrected repeated-PC occurrences (32/2/32),
+`generate_warm_source32` links all three stages and passes full checkpoints on
+**2/2 lineages** with a zero initial source workspace.
+
+The 60-byte source60 input decomposes into four exact circuits:
+A `15×41+1`, B `3×36+1`, and C/D `19×36+1`, producing offsets `0..16`,
+`16..20`, `20..40` and `40..60`. A passes **16/16 round checkpoints per
+lineage**; all four pass full GP/frame/RW/output checkpoints and linked handoff.
+Global dump-PC occurrences were corrected to A16, B1/4, C5/24 and D25/44.
+A reads initial output bytes `1..15`, whose preceding scattered-store producer
+remains an explicit seed boundary; B/C/D need no initial output.
+
+The cold CPIM gate now generates both independent inputs (`generated independent
+inputs=4`) and still reproduces **276/276 CPIM bytes on 2/2 lineages**. Earlier
+stage genesis, the A seed producer, D4 allocator input, digest-word provenance
+and live Apple acceptance remain open. Details are in
+`research-runs/source60-inputs-and-warm-link-2026-12-19.md`.

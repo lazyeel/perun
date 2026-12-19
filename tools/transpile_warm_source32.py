@@ -64,8 +64,8 @@ RW_OFFSETS = tuple(sorted({offset for stage in STAGES.values() for offset in sta
 
 def read_trace(path):
     data = Path(path).read_bytes()
-    if len(data) != TRACE_RECORDS * REC:
-        raise ValueError(f"{path}: expected {TRACE_RECORDS} records, got {len(data) // REC}")
+    if not data or len(data) % REC:
+        raise ValueError(f"{path}: malformed trace with {len(data) // REC} records")
     return [(struct.unpack_from("<Q", data, at)[0], struct.unpack_from("<16Q", data, at + 8))
             for at in range(0, len(data), REC)]
 

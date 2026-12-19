@@ -24,9 +24,11 @@ use perun_adi_core::preplanter::{
     apply_canonical_genesis, apply_genesis, PrePlanterLayout, RELOCATED_RW_WORDS,
     REQUIRED_FRAME_SEGMENTS,
 };
+use perun_adi_core::source60_inputs::{generate_source60_input, Source60InputState};
 use perun_adi_core::spim::Spim;
 use perun_adi_core::start::{generate_cpim_from_cold_state, ColdStartInputs};
 use perun_adi_core::start_source32c::transform_start_source32c_pass;
+use perun_adi_core::warm_source32::{generate_warm_source32, WarmSource32State};
 use std::path::{Path, PathBuf};
 
 const SOURCE32_FRAME_LEN: usize = 0x4500;
@@ -144,6 +146,74 @@ fn source60(bytes: &[u8]) -> Source60State {
     }
 }
 
+fn warm_source32_state(bytes: &[u8]) -> WarmSource32State {
+    const STATE_LEN: usize = 128 + 0x4500 + 0x200 + 0x2800 + 5 * 8 + 0x20;
+    assert_eq!(bytes.len(), STATE_LEN);
+    let frame_at = 128;
+    let low_at = frame_at + 0x4500;
+    let high_at = low_at + 0x200;
+    let rw_at = high_at + 0x2800;
+    let source_at = rw_at + 5 * 8;
+    let mut rw = [0u64; 5];
+    for (index, slot) in rw.iter_mut().enumerate() {
+        let at = rw_at + index * 8;
+        *slot = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    }
+    WarmSource32State {
+        registers: registers(bytes),
+        frame: bytes[frame_at..low_at].to_vec(),
+        low_heap: bytes[low_at..high_at].try_into().unwrap(),
+        high_heap: bytes[high_at..rw_at].try_into().unwrap(),
+        rw,
+        source: bytes[source_at..].try_into().unwrap(),
+    }
+}
+
+fn load_warm_triple(
+    root: &Path,
+    case: &str,
+) -> (WarmSource32State, WarmSource32State, WarmSource32State) {
+    const STATE_LEN: usize = 128 + 0x4500 + 0x200 + 0x2800 + 5 * 8 + 0x20;
+    let load = |stage| {
+        let bytes = read(&root.join(format!("{case}-{stage}.bin")));
+        assert_eq!(bytes.len(), 2 * STATE_LEN);
+        warm_source32_state(&bytes[..STATE_LEN])
+    };
+    (load("initial"), load("two_pass"), load("final"))
+}
+
+fn source60_input_state(bytes: &[u8]) -> Source60InputState {
+    const STATE_LEN: usize = 128 + 0x4500 + 0x5000 + 0x3c;
+    assert_eq!(bytes.len(), STATE_LEN);
+    let frame_at = 128;
+    let data_at = frame_at + 0x4500;
+    let output_at = data_at + 0x5000;
+    Source60InputState {
+        registers: registers(bytes),
+        frame: bytes[frame_at..data_at].to_vec(),
+        data: bytes[data_at..output_at].try_into().unwrap(),
+        output: bytes[output_at..].try_into().unwrap(),
+    }
+}
+
+fn load_source60_quadruple(
+    root: &Path,
+    case: &str,
+) -> (
+    Source60InputState,
+    Source60InputState,
+    Source60InputState,
+    Source60InputState,
+) {
+    const STATE_LEN: usize = 128 + 0x4500 + 0x5000 + 0x3c;
+    let load = |stage| {
+        let bytes = read(&root.join(format!("{case}.{stage}.bin")));
+        assert_eq!(bytes.len(), 2 * STATE_LEN);
+        source60_input_state(&bytes[..STATE_LEN])
+    };
+    (load("a"), load("b"), load("c"), load("d"))
+}
+
 fn cold_stage(bytes: &[u8]) -> ColdStageState {
     assert_eq!(bytes.len(), COLD_STAGE_STATE_LEN);
     let frame_at = 128;
@@ -243,10 +313,25 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         return;
     };
     let mut complete_cpim = 0usize;
+    let mut generated_inputs = 0usize;
+    let warm_root = std::env::var_os("PERUN_WARM_SOURCE32_DIR").map(PathBuf::from);
+    let source60_inputs_root = std::env::var_os("PERUN_SOURCE60_INPUTS_DIR").map(PathBuf::from);
     for case in ["case1", "case2"] {
         let load = |suffix: &str| read(&root.join(format!("{case}.{suffix}.bin")));
 
         let mut a = source32a(&load("a"));
+        if let Some(warm_root) = warm_root.as_deref() {
+            let (mut initial, mut two_pass, mut final_state) = load_warm_triple(warm_root, case);
+            initial.source = [0; 0x20];
+            let generated_warm =
+                generate_warm_source32(&mut initial, &mut two_pass, &mut final_state);
+            assert!(
+                generated_warm == a.source,
+                "{case}: generated warm source32 != captured source32a input"
+            );
+            a.source = generated_warm;
+            generated_inputs += 1;
+        }
         a.tail = [0; 0x20];
         let a_output = transform_source32a(&mut a);
         let mut b = source32b(&load("b"));
@@ -287,6 +372,18 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         let d4_output: [u8; 0x20] = d4.cold[0x28..0x48].try_into().unwrap();
 
         let mut source60_state = source60(&load("source60"));
+        if let Some(inputs_root) = source60_inputs_root.as_deref() {
+            let (mut input_a, mut input_b, mut input_c, mut input_d) =
+                load_source60_quadruple(inputs_root, case);
+            let generated_input =
+                generate_source60_input(&mut input_a, &mut input_b, &mut input_c, &mut input_d);
+            assert!(
+                generated_input == source60_state.source,
+                "{case}: generated source60 input != captured source60 input"
+            );
+            source60_state.source = generated_input;
+            generated_inputs += 1;
+        }
         source60_state.tail = [0; 0x3c];
         let source60_output = transform_source60(&mut source60_state);
 
@@ -482,6 +579,6 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         }
     }
     eprintln!(
-        "cold Start: 2 lineages, generated heap/frame/RW, RBP-only entry GP, 160/160 body-A bytes; complete CPIM={complete_cpim}/2"
+        "cold Start: 2 lineages, generated heap/frame/RW, RBP-only entry GP, 160/160 body-A bytes; generated independent inputs={generated_inputs}, complete CPIM={complete_cpim}/2"
     );
 }

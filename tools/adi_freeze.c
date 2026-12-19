@@ -215,6 +215,8 @@ static struct {
     unsigned long stop_rva;   /* optional --trace-stop-rva */
     unsigned long stop_addr;  /* base + stop_rva */
     unsigned long stop_pc;    /* optional absolute --trace-stop-pc */
+    unsigned long stop_hits;  /* matching stop-PC occurrences seen */
+    unsigned long stop_occurrence; /* --trace-stop-pc-occurrence=N (0 => 1) */
     int patched;
     int done;                 /* trace finished: never arm or reopen again */
     unsigned char orig_byte;
@@ -1636,6 +1638,7 @@ int main(int argc, char **argv) {
         else if (!strncmp(a, "--trace-lib=", 12)) { trc.lib_name = a + 12; trc.requested = 1; }
         else if (!strncmp(a, "--trace-rva=", 12)) { trc.rva = strtoul(a + 12, NULL, 0); trc.requested = 1; }
         else if (!strncmp(a, "--trace-stop-rva=", 17)) trc.stop_rva = strtoul(a + 17, NULL, 0);
+        else if (!strncmp(a, "--trace-stop-pc-occurrence=", 27)) trc.stop_occurrence = strtoul(a + 27, NULL, 0);
         else if (!strncmp(a, "--trace-stop-pc=", 16)) trc.stop_pc = strtoul(a + 16, NULL, 0);
         else if (!strncmp(a, "--trace-out=", 12)) { trc.out_path = a + 12; trc.requested = 1; }
         else if (!strncmp(a, "--trace-max=", 12)) { trc.max_steps = strtoull(a + 12, NULL, 0); }
@@ -1961,18 +1964,21 @@ int main(int argc, char **argv) {
                             continue;
                         }
                         if (trc.stop_pc && r.rip == trc.stop_pc) {
-                            /* A stop PC is also a valid checkpoint PC. Dump it
-                             * before leaving the single-step path; the regular
-                             * pc_dump_check below is otherwise unreachable. */
-                            pc_dump_check(w, &r);
-                            trace_write(w, &r, 3);
-                            if (opt.nenddumps)
-                                dump_ranges(w, opt.edumps, opt.nenddumps);
-                            fprintf(stderr, "[trace] stop PC reached tid=%d after %llu records\n",
-                                    w, trc.steps);
-                            trace_stop_all(w);
-                            ptrace(PTRACE_SYSCALL, w, 0, 0);
-                            continue;
+                            trc.stop_hits++;
+                            if (!trc.stop_occurrence || trc.stop_hits >= trc.stop_occurrence) {
+                                /* A stop PC is also a valid checkpoint PC. Dump it
+                                 * before leaving the single-step path; the regular
+                                 * pc_dump_check below is otherwise unreachable. */
+                                pc_dump_check(w, &r);
+                                trace_write(w, &r, 3);
+                                if (opt.nenddumps)
+                                    dump_ranges(w, opt.edumps, opt.nenddumps);
+                                fprintf(stderr, "[trace] stop PC reached tid=%d after %llu records (occurrence %lu)\n",
+                                        w, trc.steps, trc.stop_hits);
+                                trace_stop_all(w);
+                                ptrace(PTRACE_SYSCALL, w, 0, 0);
+                                continue;
+                            }
                         }
                         if (trc.stop_addr && r.rip == trc.stop_addr) {
                             pc_dump_check(w, &r);

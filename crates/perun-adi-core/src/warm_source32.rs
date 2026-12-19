@@ -39,6 +39,20 @@ impl core::fmt::Display for InvalidWarmSource32Frame {
 
 impl std::error::Error for InvalidWarmSource32Frame {}
 
+/// Execute all three measured stages and return the independent 32-byte field.
+/// GP/frame/RW boundaries stay explicit; only the computed source is linked.
+pub fn generate_warm_source32(
+    initial: &mut WarmSource32State,
+    two_pass: &mut WarmSource32State,
+    final_state: &mut WarmSource32State,
+) -> [u8; SOURCE32_LEN] {
+    let first = transform_source32_initial(initial);
+    two_pass.source = first;
+    let second = transform_source32_two_pass(two_pass);
+    final_state.source = second;
+    transform_source32_final(final_state)
+}
+
 impl WarmSource32State {
     pub fn new(
         registers: [u64; 16],

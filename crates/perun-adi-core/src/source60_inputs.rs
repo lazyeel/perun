@@ -1,0 +1,218 @@
+// Copyright 2026 lazyeel (https://github.com/lazyeel)
+// SPDX-License-Identifier: Apache-2.0
+
+//! Four measured producer circuits for the independent 60-byte source input.
+//!
+//! A executes `15×41+1` instructions, B `3×36+1`, and C/D each `19×36+1`.
+//! Each stage has an explicit GP/frame/RW boundary; only the 60-byte output is
+//! handed between stages. No Apple image, capture read or native subprocess is
+//! used by production.
+
+pub use crate::source60_input_a_core::{
+    transform_source60_input_a, transform_source60_input_a_block, transform_source60_input_a_last,
+};
+pub use crate::source60_input_b_core::transform_source60_input_b;
+pub use crate::source60_input_c_core::transform_source60_input_c;
+pub use crate::source60_input_d_core::transform_source60_input_d;
+
+pub const DATA_ADDRESS: u64 = 0x7ffff77fb000;
+pub const DATA_LEN: usize = 0x5000;
+pub const OUTPUT_ADDRESS: u64 = 0x7ffff780f25c;
+pub const OUTPUT_LEN: usize = 60;
+pub const FRAME_LEN: usize = 0x4500;
+
+#[derive(Clone)]
+pub struct Source60InputState {
+    pub registers: [u64; 16],
+    pub frame: Vec<u8>,
+    pub data: [u8; DATA_LEN],
+    pub output: [u8; OUTPUT_LEN],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidSource60InputFrame;
+
+impl core::fmt::Display for InvalidSource60InputFrame {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "source60-input frame must be exactly {FRAME_LEN} bytes")
+    }
+}
+
+impl std::error::Error for InvalidSource60InputFrame {}
+
+impl Source60InputState {
+    pub fn new(
+        registers: [u64; 16],
+        frame: Vec<u8>,
+        data: [u8; DATA_LEN],
+        output: [u8; OUTPUT_LEN],
+    ) -> Result<Self, InvalidSource60InputFrame> {
+        if frame.len() != FRAME_LEN {
+            return Err(InvalidSource60InputFrame);
+        }
+        Ok(Self {
+            registers,
+            frame,
+            data,
+            output,
+        })
+    }
+}
+
+/// Execute all four measured boundaries and return the complete source input.
+pub fn generate_source60_input(
+    a: &mut Source60InputState,
+    b: &mut Source60InputState,
+    c: &mut Source60InputState,
+    d: &mut Source60InputState,
+) -> [u8; OUTPUT_LEN] {
+    transform_source60_input_a(a);
+    b.output = a.output;
+    transform_source60_input_b(b);
+    c.output = b.output;
+    transform_source60_input_c(c);
+    d.output = c.output;
+    transform_source60_input_d(d);
+    d.output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    const STATE_LEN: usize = 128 + FRAME_LEN + DATA_LEN + OUTPUT_LEN;
+
+    fn parse(bytes: &[u8]) -> Source60InputState {
+        assert_eq!(bytes.len(), STATE_LEN);
+        let mut registers = [0u64; 16];
+        for (index, slot) in registers.iter_mut().enumerate() {
+            let at = index * 8;
+            *slot = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        }
+        let frame_at = 128;
+        let data_at = frame_at + FRAME_LEN;
+        let output_at = data_at + DATA_LEN;
+        Source60InputState {
+            registers,
+            frame: bytes[frame_at..data_at].to_vec(),
+            data: bytes[data_at..output_at].try_into().unwrap(),
+            output: bytes[output_at..].try_into().unwrap(),
+        }
+    }
+
+    fn load_pair(root: &Path, case: &str, stage: &str) -> (Source60InputState, Source60InputState) {
+        let bytes = std::fs::read(root.join(format!("{case}.{stage}.bin"))).unwrap();
+        assert_eq!(bytes.len(), 2 * STATE_LEN);
+        (parse(&bytes[..STATE_LEN]), parse(&bytes[STATE_LEN..]))
+    }
+
+    fn assert_state(actual: &Source60InputState, expected: &Source60InputState, label: &str) {
+        let gp_mismatches: Vec<usize> = (0..16)
+            .filter(|&index| actual.registers[index] != expected.registers[index])
+            .collect();
+        assert!(
+            gp_mismatches.is_empty(),
+            "{label}: GP mismatches {gp_mismatches:?}"
+        );
+        let frame_mismatches: Vec<usize> = (0..FRAME_LEN)
+            .filter(|&index| actual.frame[index] != expected.frame[index])
+            .collect();
+        assert!(
+            frame_mismatches.is_empty(),
+            "{label}: frame mismatch count={}, first={:?}",
+            frame_mismatches.len(),
+            frame_mismatches.first()
+        );
+        let data_mismatches: Vec<usize> = (0..DATA_LEN)
+            .filter(|&index| actual.data[index] != expected.data[index])
+            .collect();
+        assert!(
+            data_mismatches.is_empty(),
+            "{label}: RW mismatch count={}, first={:?}",
+            data_mismatches.len(),
+            data_mismatches.first()
+        );
+        let mismatches: Vec<usize> = (0..OUTPUT_LEN)
+            .filter(|&index| actual.output[index] != expected.output[index])
+            .collect();
+        assert!(
+            mismatches.is_empty(),
+            "{label}: output mismatches {mismatches:?}"
+        );
+    }
+
+    #[test]
+    fn state_rejects_a_truncated_frame() {
+        assert!(
+            Source60InputState::new([0; 16], vec![0; 15], [0; DATA_LEN], [0; OUTPUT_LEN]).is_err()
+        );
+    }
+
+    #[test]
+    fn all_four_stages_match_and_link_on_two_lineages() {
+        let Some(root) = std::env::var_os("PERUN_SOURCE60_INPUTS_DIR").map(PathBuf::from) else {
+            eprintln!("PERUN_SOURCE60_INPUTS_DIR unset -- skipping source60-input gate");
+            return;
+        };
+        for case in ["case1", "case2"] {
+            let (mut a, expected_a) = load_pair(&root, case, "a");
+            let (mut b, expected_b) = load_pair(&root, case, "b");
+            let (mut c, expected_c) = load_pair(&root, case, "c");
+            let (mut d, expected_d) = load_pair(&root, case, "d");
+
+            let mut individual = a.clone();
+            transform_source60_input_a(&mut individual);
+            assert_state(&individual, &expected_a, &format!("{case}/a"));
+            let mut individual = b.clone();
+            transform_source60_input_b(&mut individual);
+            assert_state(&individual, &expected_b, &format!("{case}/b"));
+            let mut individual = c.clone();
+            transform_source60_input_c(&mut individual);
+            assert_state(&individual, &expected_c, &format!("{case}/c"));
+            let mut individual = d.clone();
+            transform_source60_input_d(&mut individual);
+            assert_state(&individual, &expected_d, &format!("{case}/d"));
+
+            let output = generate_source60_input(&mut a, &mut b, &mut c, &mut d);
+            assert_state(&a, &expected_a, &format!("{case}/linked-a"));
+            assert_state(&b, &expected_b, &format!("{case}/linked-b"));
+            assert_state(&c, &expected_c, &format!("{case}/linked-c"));
+            assert_state(&d, &expected_d, &format!("{case}/linked-d"));
+            assert!(
+                output == expected_d.output,
+                "{case}: linked source input mismatch"
+            );
+        }
+        eprintln!(
+            "source60 input: 4 circuits, 2 lineages, linked output handoff and full checkpoints"
+        );
+    }
+
+    #[test]
+    fn a_matches_every_round_checkpoint() {
+        let Some(root) = std::env::var_os("PERUN_SOURCE60_INPUT_A_ROUNDS_DIR").map(PathBuf::from)
+        else {
+            eprintln!(
+                "PERUN_SOURCE60_INPUT_A_ROUNDS_DIR unset -- skipping source60-input A rounds"
+            );
+            return;
+        };
+        for case in ["case1", "case2"] {
+            let bytes = std::fs::read(root.join(format!("{case}.bin"))).unwrap();
+            assert_eq!(bytes.len(), 17 * STATE_LEN);
+            let mut state = parse(&bytes[..STATE_LEN]);
+            for round in 0..16 {
+                if round < 15 {
+                    transform_source60_input_a_block(&mut state);
+                } else {
+                    transform_source60_input_a_last(&mut state);
+                }
+                let at = (round + 1) * STATE_LEN;
+                let expected = parse(&bytes[at..at + STATE_LEN]);
+                assert_state(&state, &expected, &format!("{case}/round-{}", round + 1));
+            }
+        }
+        eprintln!("source60 input A: 2 lineages, 16 round checkpoints each");
+    }
+}
