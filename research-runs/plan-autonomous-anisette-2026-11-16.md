@@ -1241,10 +1241,12 @@ still match on **2/2 lineages**. Tail needs every memory class.
 
 ---
 
-## 63. Pretail frame narrowed to 20 RBW bytes — 2026-12-20
+## 63. Pretail frame narrowed to its 179-byte RBW subset — 2026-12-20
 
-Read-before-write over the exact pretail segment shows only 20 frame
-bytes are read before being written: qwords at `0x180` (`TAIL_ADDRESS`)
-and `0x3d0` (`SOURCE_ADDRESS`), both derived, plus a preserved dword at
-`0x4d0`. `canonicalize_pretail_memory` now zeroes the rest of the frame
-alongside heap/RW/tail; the gate still matches on **2/2 lineages**.
+Read-before-write over the exact pretail segment (984-byte trace
+records) shows 179 frame bytes in 23 ranges are read before being
+written, and the full 544-byte source is read. The frame qwords at
+`0x180` (`TAIL_ADDRESS`), `0x3a0` (frame+0x170) and `0x3d0`
+(`SOURCE_ADDRESS`) are derived; the remaining range bytes are preserved.
+`canonicalize_pretail_memory` zeroes the rest of the frame alongside
+heap/RW/tail; the gate still matches on **2/2 lineages**.
