@@ -1177,3 +1177,13 @@ cold-buffer base. Both canonical forms reproduce output+frame on
 **2/2 lineages**, and the cold gate still reports
 `generated independent inputs=8` with **276/276 CPIM bytes**. Details are
 in `research-runs/cold-stages-gp-canonicalization-2026-12-20.md`.
+
+---
+
+## 57. Cold D4/F8 memory canonicalized — 2026-12-20
+
+RBW shows D4 reads no initial frame/cold bytes (frame zeroed; the
+31-byte external input remains the explicit allocator boundary) and F8
+reads only 11 frame bytes at `0x51..0x5c`. Both memory canonicalizations
+reproduce their cold outputs on **2/2 lineages** with the cold gate still
+at **276/276 CPIM bytes**.

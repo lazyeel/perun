@@ -7,8 +7,9 @@
 
 use perun_adi_core::cold_heap::{assemble_cold_heap, ColdHeapFields, COLD_HEAP_LEN};
 use perun_adi_core::cold_stages::{
-    canonicalize_cold_d4_registers, canonicalize_cold_f8_registers, transform_cold_d4,
-    transform_cold_f8, ColdStageState, COLD_LEN, FRAME_LEN as COLD_FRAME_LEN, INPUT_LEN,
+    canonicalize_cold_d4_memory, canonicalize_cold_d4_registers, canonicalize_cold_f8_memory,
+    canonicalize_cold_f8_registers, transform_cold_d4, transform_cold_f8, ColdStageState, COLD_LEN,
+    FRAME_LEN as COLD_FRAME_LEN, INPUT_LEN,
 };
 use perun_adi_core::digest::DigestInputs;
 use perun_adi_core::end_source32a::{
@@ -527,6 +528,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         );
         d4.cold = [0; COLD_LEN];
         canonicalize_cold_d4_registers(&mut d4);
+        canonicalize_cold_d4_memory(&mut d4);
         transform_cold_d4(&mut d4);
         let d4_output: [u8; 0x20] = d4.cold[0x28..0x48].try_into().unwrap();
 
@@ -603,6 +605,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         );
         f8.cold = [0; COLD_LEN];
         canonicalize_cold_f8_registers(&mut f8);
+        canonicalize_cold_f8_memory(&mut f8);
         transform_cold_f8(&mut f8);
         let f8_output: [u8; 0x0c] = f8.cold[0x94..0xa0].try_into().unwrap();
 

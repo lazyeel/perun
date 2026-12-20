@@ -22,9 +22,20 @@ native cold output and final frame on **2/2 lineages**, and the cold gate
 (which applies both) still reports `generated independent inputs=8` with
 **276/276 CPIM bytes**.
 
+## Memory follow-up (same day)
+
+Read-before-write over the v2 exact traces shows D4 reads **no** initial
+frame or cold bytes (only its external 31-byte input and static data),
+so `canonicalize_cold_d4_memory` zeroes the frame. F8 reads exactly
+**11 frame bytes** at `0x51..0x5c` and no initial cold bytes;
+`canonicalize_cold_f8_memory` preserves those 11 explicit bytes and
+zeroes the rest of the frame. Canonical GP+memory runs reproduce the
+cold outputs on **2/2 lineages**.
+
 ## Remaining boundaries
 
-D4/F8 still take captured frame/cold/input state; the D4 31-byte input
-provenance, cold-stage memory RBW/genesis, allocator layout derivation,
-digest-word provenance, auxiliary fields, complete End and live Apple
-acceptance remain open.
+D4/F8 still take the captured cold buffer (zeroed by the caller), the
+11 F8 key bytes, and — for D4 — the 31-byte allocator-state input whose
+provenance remains open. Allocator layout derivation, digest-word
+provenance, auxiliary fields, complete End and live Apple acceptance
+remain open.

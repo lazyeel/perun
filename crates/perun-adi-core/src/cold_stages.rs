@@ -63,6 +63,23 @@ pub fn canonicalize_cold_f8_registers(state: &mut ColdStageState) {
     state.registers[13] = COLD_ADDRESS;
 }
 
+/// Canonicalize the D4 entry frame: the circuit reads no initial frame
+/// bytes (only the external 31-byte input and static data), so the frame
+/// is zeroed. The cold buffer and input are preserved from the caller.
+pub fn canonicalize_cold_d4_memory(state: &mut ColdStageState) {
+    state.frame = vec![0; FRAME_LEN];
+}
+
+/// Canonicalize the F8 entry frame to its measured read-before-write
+/// subset (11 bytes at `0x51..0x5c`, preserved as explicit semantic
+/// inputs); every other frame byte is zeroed.
+pub fn canonicalize_cold_f8_memory(state: &mut ColdStageState) {
+    let mut key = [0u8; 11];
+    key.copy_from_slice(&state.frame[0x51..0x5c]);
+    state.frame = vec![0; FRAME_LEN];
+    state.frame[0x51..0x5c].copy_from_slice(&key);
+}
+
 #[derive(Clone)]
 pub struct ColdStageState {
     pub registers: [u64; 16],
@@ -203,6 +220,22 @@ mod tests {
                 canonical.cold == canonical_expected.cold
                     && canonical.frame == canonical_expected.frame,
                 "{case}/f8: canonical GP output/frame diverged"
+            );
+            let (mut canonical, canonical_expected) = load_pair(&d4_root, case);
+            canonicalize_cold_d4_registers(&mut canonical);
+            canonicalize_cold_d4_memory(&mut canonical);
+            transform_cold_d4(&mut canonical);
+            assert!(
+                canonical.cold == canonical_expected.cold,
+                "{case}/d4: canonical GP/memory output diverged"
+            );
+            let (mut canonical, canonical_expected) = load_pair(&f8_root, case);
+            canonicalize_cold_f8_registers(&mut canonical);
+            canonicalize_cold_f8_memory(&mut canonical);
+            transform_cold_f8(&mut canonical);
+            assert!(
+                canonical.cold == canonical_expected.cold,
+                "{case}/f8: canonical GP/memory output diverged"
             );
 
             if std::env::var_os("PERUN_COLD_STAGES_GP_CENSUS").is_some() {
