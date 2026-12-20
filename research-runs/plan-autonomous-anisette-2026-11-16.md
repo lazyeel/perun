@@ -1081,3 +1081,20 @@ exactly once and reads no output bytes.
 cold gate reports `generated independent inputs=8` and **276/276 CPIM bytes on
 2/2 lineages**. The external qword's genesis and earlier stage genesis remain
 open. Details are in `research-runs/source60-prevbuf-circuit-2026-12-19.md`.
+
+---
+
+## 50. Prevbuf external qword canonicalized — 2026-12-20
+
+The single external qword read by prevbuf is last written by
+`lea rdx,[rax+r8]` + store, where `r8` is a `movabs` immediate and `rax` is
+the preceding `malloc(0xB0)` result at `OUTPUT_ADDRESS-0x1C` on both lineages.
+Thus the word is the wrapping sum of that canonical allocation address and
+`0x652e6f47650b2aa0`.
+
+`apply_canonical_input` installs the canonical field address and word. The
+prevbuf gate passes with that input generated (zero output workspace) on
+**2/2 lineages**, and the cold gate still reports
+`generated independent inputs=8` with **276/276 CPIM bytes**. Deriving the
+canonical allocator layout itself remains open. Details are in
+`research-runs/source60-prevbuf-input-genesis-2026-12-20.md`.

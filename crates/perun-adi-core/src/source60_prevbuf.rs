@@ -14,6 +14,19 @@ pub const INPUT_LEN: usize = 8;
 pub const OUTPUT_ADDRESS: u64 = 0x7ffff780f25c;
 pub const OUTPUT_LEN: usize = 60;
 
+/// Canonical no-ASLR address of the external qword read by this circuit.
+pub const CANONICAL_INPUT_ADDRESS: u64 = 0x7ffff7877d40;
+/// Canonical external qword: the `malloc(0xB0)` result (`OUTPUT_ADDRESS - 0x1C`)
+/// plus the `movabs` immediate consumed by the traced `lea`.
+pub const CANONICAL_INPUT: [u8; INPUT_LEN] =
+    (0x7ffff780f240u64.wrapping_add(0x652e_6f47_650b_2aa0)).to_le_bytes();
+
+/// Install the canonical-layout external input address and word.
+pub fn apply_canonical_input(state: &mut Source60PrevBufState) {
+    state.input_address = CANONICAL_INPUT_ADDRESS;
+    state.input = CANONICAL_INPUT;
+}
+
 #[derive(Clone)]
 pub struct Source60PrevBufState {
     pub registers: [u64; 16],
@@ -128,6 +141,7 @@ mod tests {
         };
         for case in ["case1", "case2"] {
             let (mut state, expected) = load_pair(&root, case);
+            apply_canonical_input(&mut state);
             state.output = [0; OUTPUT_LEN];
             let generated = transform_source60_prevbuf(&mut state);
             assert_state(&state, &expected, case);

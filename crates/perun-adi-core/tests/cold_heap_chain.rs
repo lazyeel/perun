@@ -28,7 +28,7 @@ use perun_adi_core::source60_inputs::{
     generate_source60_input, generate_source60_input_from_prevbuf,
     generate_source60_input_from_seed, Source60InputState,
 };
-use perun_adi_core::source60_prevbuf::Source60PrevBufState;
+use perun_adi_core::source60_prevbuf::{apply_canonical_input, Source60PrevBufState};
 use perun_adi_core::source60_seed::Source60SeedState;
 use perun_adi_core::spim::Spim;
 use perun_adi_core::start::{generate_cpim_from_cold_state, ColdStartInputs};
@@ -423,6 +423,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
                 source60_seed_root.as_deref(),
             ) {
                 let mut prevbuf = load_source60_prevbuf_initial(prevbuf_root, case);
+                apply_canonical_input(&mut prevbuf);
                 let mut seed = load_source60_seed_initial(seed_root, case);
                 let generated = generate_source60_input_from_prevbuf(
                     &mut prevbuf,
