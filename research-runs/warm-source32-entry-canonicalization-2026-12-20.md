@@ -34,9 +34,9 @@ lineages):
 `canonicalize_source32_initial_memory` zeroes low/high/RW and the frame
 outside RBW, deriving the frame qwords at `0x4498` (`RBP-0x44b0`) and
 `0x44b0` (`SOURCE_ADDRESS`). `canonicalize_source32_two_pass_memory`
-zeroes the frame outside its 280 RBW bytes and the low heap, zeroes the
-unused RW word, and preserves the high heap and used RW words as explicit
-inputs (high-heap narrowing remains open). `canonicalize_source32_final_memory`
+zeroes the frame outside its 280 RBW bytes, the low heap outside no reads,
+and the high heap outside its 596 RBW bytes (127 ranges), zeroes the
+unused RW word, and preserves the RBW high/RW bytes as explicit inputs. `canonicalize_source32_final_memory`
 zeroes high heap and unused RW/frame/low bytes, deriving the low qword at
 `0x108` as `LIB+0x186080`.
 

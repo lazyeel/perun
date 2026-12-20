@@ -1141,3 +1141,16 @@ plus preserved high/RW (two-pass), and 8 frame + 16 low + 1 RW bytes
 their outputs on **2/2 lineages** and the cold gate still reports
 `generated independent inputs=8` with **276/276 CPIM bytes**. Details are
 in `research-runs/warm-source32-entry-canonicalization-2026-12-20.md`.
+
+---
+
+## 54. Seed and warm two-pass high/RW narrowed to RBW — 2026-12-20
+
+The seed entry memory now also canonicalizes high heap/RW: only the 612
+RBW high bytes (133 ranges) and eight RW qwords are preserved, everything
+else zeroed. Warm two-pass high heap is likewise narrowed to its 596 RBW
+bytes (127 ranges). Both canonical forms reproduce their outputs on
+**2/2 lineages**, and the cold gate still reports
+`generated independent inputs=8` with **276/276 CPIM bytes**. The
+preserved high/RW bytes remain explicit dynamic-state inputs; their
+upstream genesis joins the allocator-layout boundary.

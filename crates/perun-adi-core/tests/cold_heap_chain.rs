@@ -38,6 +38,7 @@ use perun_adi_core::source60_prevbuf::{
 };
 use perun_adi_core::source60_seed::{
     canonicalize_entry_frame as canonicalize_seed_frame,
+    canonicalize_entry_high_and_data as canonicalize_seed_high_data,
     canonicalize_entry_registers as canonicalize_seed_registers, Source60SeedState,
 };
 use perun_adi_core::spim::Spim;
@@ -458,6 +459,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
                 let mut seed = load_source60_seed_initial(seed_root, case);
                 canonicalize_seed_registers(&mut seed);
                 canonicalize_seed_frame(&mut seed);
+                canonicalize_seed_high_data(&mut seed);
                 let generated = generate_source60_input_from_prevbuf(
                     &mut prevbuf,
                     &mut seed,
@@ -472,6 +474,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
                 let mut seed = load_source60_seed_initial(seed_root, case);
                 canonicalize_seed_registers(&mut seed);
                 canonicalize_seed_frame(&mut seed);
+                canonicalize_seed_high_data(&mut seed);
                 let generated = generate_source60_input_from_seed(
                     &mut seed,
                     &mut input_a,
