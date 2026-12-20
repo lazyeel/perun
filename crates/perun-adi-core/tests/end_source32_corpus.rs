@@ -12,7 +12,8 @@ use perun_adi_core::end_source32b::{
     SOURCE32B_LEN,
 };
 use perun_adi_core::end_source32c::{
-    transform_source32c, Source32cState, SOURCE32C_INPUT_LEN, SOURCE32C_LEN,
+    canonicalize_source32c_registers, transform_source32c, Source32cState, SOURCE32C_INPUT_LEN,
+    SOURCE32C_LEN,
 };
 use std::path::{Path, PathBuf};
 
@@ -165,6 +166,7 @@ fn source32c_matches_and_chains_after_b_on_two_states() {
             actual_b == state_c.tail,
             "{case}: source-32b output is not the source-32c input"
         );
+        canonicalize_source32c_registers(&mut state_c);
         let actual_c = transform_source32c(&mut state_c);
         assert!(
             mismatches(&actual_c, &expected_c) == 0,
@@ -174,6 +176,25 @@ fn source32c_matches_and_chains_after_b_on_two_states() {
             state_c.tail == expected_c,
             "{case}: source-32c state output"
         );
+
+        if std::env::var_os("PERUN_END_SOURCE32C_GP_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for index in 0..16 {
+                let (mut probe, probe_expected) = load_c(&root_c.join(format!("{case}.bin")));
+                probe.registers[index] = 0;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_source32c(&mut probe)
+                }));
+                let outcome = match result {
+                    Ok(generated) if generated == probe_expected => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/source32c: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
     }
     eprintln!("independent source-32c: B -> C on 2 states and 32 bytes per state matched");
 }

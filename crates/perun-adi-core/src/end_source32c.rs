@@ -15,6 +15,14 @@ pub const SOURCE32C_LEN: usize = 0x20;
 /// Number of input bytes transformed by this stage.
 pub const SOURCE32C_INPUT_LEN: usize = 0x20;
 
+/// Canonicalize the entry GP measured by zero mutations: only RBP
+/// (frame geometry) is required; every other GP may be zero.
+pub fn canonicalize_source32c_registers(state: &mut Source32cState) {
+    let rbp = state.registers[6];
+    state.registers = [0; 16];
+    state.registers[6] = rbp;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

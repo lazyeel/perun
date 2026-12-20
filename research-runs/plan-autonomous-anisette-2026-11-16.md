@@ -1220,3 +1220,11 @@ RDI as TAIL+0x220) and tagfinal. All canonical forms reproduce their
 outputs on **2/2 lineages**, and the full tag chain still passes with
 native GP flow. Details are in
 `research-runs/end-tag-gp-canonicalization-2026-12-20.md`.
+
+---
+
+## 61. End source32c GP ABI canonicalized — 2026-12-20
+
+Zero mutations over the End source32c bundles show only RBP is required
+for the output; `canonicalize_source32c_registers` preserves RBP and
+zeroes the rest, reproducing the output on **2/2 states**.
