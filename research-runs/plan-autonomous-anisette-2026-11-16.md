@@ -1166,3 +1166,14 @@ R11), and source60 (canonical R9/R14/R15). The cold gate applies all of
 them by default and still reports `generated independent inputs=8` with
 **276/276 CPIM bytes**. Details are in
 `research-runs/cold-source32-source60-gp-canonicalization-2026-12-20.md`.
+
+---
+
+## 56. Cold D4/F8 GP ABIs canonicalized — 2026-12-20
+
+D4 needs seven registers (RBP unused) with canonical R9; F8 needs nine
+registers with canonical R10, R12 derived from RBP and R13 derived as the
+cold-buffer base. Both canonical forms reproduce output+frame on
+**2/2 lineages**, and the cold gate still reports
+`generated independent inputs=8` with **276/276 CPIM bytes**. Details are
+in `research-runs/cold-stages-gp-canonicalization-2026-12-20.md`.

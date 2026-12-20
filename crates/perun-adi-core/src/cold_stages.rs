@@ -14,6 +14,55 @@ pub const FRAME_LEN: usize = 0x4500;
 pub const COLD_LEN: usize = 0xb0;
 pub const INPUT_LEN: usize = 31;
 
+pub const LIB_BASE: u64 = 0x7ffff7679000;
+pub const COLD_ADDRESS: u64 = 0x7ffff78a22a0;
+
+/// Canonicalize the D4 entry GP measured by zero mutations: preserve
+/// RAX/RCX/RDI/R12/R14/R15, install R9=`LIB+0x48c0`, zero the rest
+/// (including RBP, which this circuit does not use).
+pub fn canonicalize_cold_d4_registers(state: &mut ColdStageState) {
+    let (rax, rcx, rdi, r12, r14, r15) = (
+        state.registers[0],
+        state.registers[2],
+        state.registers[5],
+        state.registers[12],
+        state.registers[14],
+        state.registers[15],
+    );
+    state.registers = [0; 16];
+    state.registers[0] = rax;
+    state.registers[2] = rcx;
+    state.registers[5] = rdi;
+    state.registers[9] = LIB_BASE + 0x48c0;
+    state.registers[12] = r12;
+    state.registers[14] = r14;
+    state.registers[15] = r15;
+}
+
+/// Canonicalize the F8 entry GP measured by zero mutations: preserve
+/// RAX/RCX/RDX/RSI/RBP/R11, install R10=`LIB+0x48c0`, derive
+/// R12=`RBP-0x44b0` and R13=`COLD_ADDRESS`, zero the rest.
+pub fn canonicalize_cold_f8_registers(state: &mut ColdStageState) {
+    let (rax, rcx, rdx, rsi, rbp, r11) = (
+        state.registers[0],
+        state.registers[2],
+        state.registers[3],
+        state.registers[4],
+        state.registers[6],
+        state.registers[11],
+    );
+    state.registers = [0; 16];
+    state.registers[0] = rax;
+    state.registers[2] = rcx;
+    state.registers[3] = rdx;
+    state.registers[4] = rsi;
+    state.registers[6] = rbp;
+    state.registers[10] = LIB_BASE + 0x48c0;
+    state.registers[11] = r11;
+    state.registers[12] = rbp.wrapping_sub(0x44b0);
+    state.registers[13] = COLD_ADDRESS;
+}
+
 #[derive(Clone)]
 pub struct ColdStageState {
     pub registers: [u64; 16],
@@ -138,6 +187,57 @@ mod tests {
             let (mut f8, expected_f8) = load_pair(&f8_root, case);
             transform_cold_f8(&mut f8);
             assert_state(&f8, &expected_f8, case);
+
+            let (mut canonical, canonical_expected) = load_pair(&d4_root, case);
+            canonicalize_cold_d4_registers(&mut canonical);
+            transform_cold_d4(&mut canonical);
+            assert!(
+                canonical.cold == canonical_expected.cold
+                    && canonical.frame == canonical_expected.frame,
+                "{case}/d4: canonical GP output/frame diverged"
+            );
+            let (mut canonical, canonical_expected) = load_pair(&f8_root, case);
+            canonicalize_cold_f8_registers(&mut canonical);
+            transform_cold_f8(&mut canonical);
+            assert!(
+                canonical.cold == canonical_expected.cold
+                    && canonical.frame == canonical_expected.frame,
+                "{case}/f8: canonical GP output/frame diverged"
+            );
+
+            if std::env::var_os("PERUN_COLD_STAGES_GP_CENSUS").is_some() {
+                let previous_hook = std::panic::take_hook();
+                std::panic::set_hook(Box::new(|_| {}));
+                type TransformFn = fn(&mut ColdStageState);
+                for (stage_name, transform, stage_root) in [
+                    ("d4", transform_cold_d4 as TransformFn, &d4_root),
+                    ("f8", transform_cold_f8 as TransformFn, &f8_root),
+                ] {
+                    for index in 0..16 {
+                        let (mut probe, probe_expected) = load_pair(stage_root, case);
+                        probe.registers[index] = 0;
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            transform(&mut probe);
+                            probe
+                        }));
+                        let outcome = match result {
+                            Ok(final_state)
+                                if final_state.cold == probe_expected.cold
+                                    && final_state.frame == probe_expected.frame =>
+                            {
+                                "output+frame match"
+                            }
+                            Ok(final_state) if final_state.cold == probe_expected.cold => {
+                                "output-only match"
+                            }
+                            Ok(_) => "mismatch",
+                            Err(_) => "panic",
+                        };
+                        eprintln!("{case}/{stage_name}: zero GP[{index}] -> {outcome}");
+                    }
+                }
+                std::panic::set_hook(previous_hook);
+            }
         }
         eprintln!("cold D4/F8: 2 lineages, full semantic checkpoints");
     }
