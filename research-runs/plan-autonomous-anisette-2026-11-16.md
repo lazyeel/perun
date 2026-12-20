@@ -1187,3 +1187,13 @@ RBW shows D4 reads no initial frame/cold bytes (frame zeroed; the
 reads only 11 frame bytes at `0x51..0x5c`. Both memory canonicalizations
 reproduce their cold outputs on **2/2 lineages** with the cold gate still
 at **276/276 CPIM bytes**.
+
+---
+
+## 58. Start source24 GP ABI canonicalized — 2026-12-20
+
+Zero mutations show source24 needs RBX/RCX/RDX/RSI/RBP/R9/R10/R11/R12/
+R14/R15 (RAX, unlike source60, is not required), with canonical
+R9=`LIB+0x48c0`, R14=`LIB+0x24a90`, R15=`LIB+0x44c20`.
+`canonicalize_source24_registers` reproduces output+frame on
+**2/2 lineages**.
