@@ -1228,3 +1228,13 @@ native GP flow. Details are in
 Zero mutations over the End source32c bundles show only RBP is required
 for the output; `canonicalize_source32c_registers` preserves RBP and
 zeroes the rest, reproducing the output on **2/2 states**.
+
+---
+
+## 62. Pretail/tag-round inert memory classes zeroed — 2026-12-20
+
+Aggregate zero mutations show pretail output is independent of its
+initial heap, relocated RW and tail bytes (frame+source remain), and
+tag_round output is independent of its heap. `canonicalize_pretail_memory`
+and `canonicalize_tag_round_memory` zero those classes; canonical runs
+still match on **2/2 lineages**. Tail needs every memory class.

@@ -82,6 +82,31 @@ fn tail_matches_two_independent_native_states() {
             }
             std::panic::set_hook(previous_hook);
         }
+
+        if std::env::var_os("PERUN_END_TAIL_MEMORY_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for class in ["frame", "heap", "data", "tail"] {
+                let (mut probe, probe_expected) = load(root.join(format!("{case}.bin")));
+                canonicalize_tail_registers(&mut probe);
+                match class {
+                    "frame" => probe.frame = vec![0; probe.frame.len()],
+                    "heap" => probe.heap = [0; HEAP_LEN],
+                    "data" => probe.data = [0; DATA_LEN],
+                    _ => probe.tail = [0; TAIL_STATE_LEN],
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_tail(&mut probe)
+                }));
+                let outcome = match result {
+                    Ok(generated) if generated == probe_expected => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/tail: zero {class} -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
     }
     eprintln!("independent End tail: 2 states and 544 bytes per state matched");
 }

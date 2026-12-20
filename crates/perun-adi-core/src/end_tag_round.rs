@@ -32,6 +32,13 @@ pub fn canonicalize_tag_round_registers(state: &mut TagRoundState) {
     state.registers[14] = LIB_BASE + 0x24790;
 }
 
+/// Canonicalize the entry heap measured by aggregate zero mutation: the
+/// heap does not affect the output and is zeroed; frame/RW/XMM are
+/// preserved.
+pub fn canonicalize_tag_round_memory(state: &mut TagRoundState) {
+    state.heap = [0; 0x4000];
+}
+
 pub(crate) type Xmm = [u8; 16];
 
 pub(crate) fn word(value: &Xmm, lane: usize) -> u16 {

@@ -4,8 +4,8 @@
 //! Private differential gate for the independent 544-iteration End pre-tail.
 
 use perun_adi_core::end_pretail::{
-    canonicalize_pretail_registers, transform_pretail, PretailState, PRETAIL_LEN,
-    PRETAIL_SOURCE_LEN, PRETAIL_STATE_LEN,
+    canonicalize_pretail_memory, canonicalize_pretail_registers, transform_pretail, PretailState,
+    PRETAIL_LEN, PRETAIL_SOURCE_LEN, PRETAIL_STATE_LEN,
 };
 use std::path::PathBuf;
 
@@ -53,6 +53,7 @@ fn pretail_matches_two_independent_native_states() {
     for case in ["case1", "case2"] {
         let (mut state, expected) = load(root.join(format!("{case}.bin")));
         canonicalize_pretail_registers(&mut state);
+        canonicalize_pretail_memory(&mut state);
         let actual = transform_pretail(&mut state);
         let mismatches = actual
             .iter()
@@ -87,6 +88,32 @@ fn pretail_matches_two_independent_native_states() {
                     Err(_) => "panic",
                 };
                 eprintln!("{case}/pretail: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
+
+        if std::env::var_os("PERUN_END_PRETAIL_MEMORY_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for class in ["frame", "heap", "data", "source", "tail"] {
+                let (mut probe, probe_expected) = load(root.join(format!("{case}.bin")));
+                canonicalize_pretail_registers(&mut probe);
+                match class {
+                    "frame" => probe.frame = vec![0; probe.frame.len()],
+                    "heap" => probe.heap = [0; HEAP_LEN],
+                    "data" => probe.data = [0; DATA_LEN],
+                    "source" => probe.source = [0; PRETAIL_SOURCE_LEN],
+                    _ => probe.tail = [0; PRETAIL_STATE_LEN],
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_pretail(&mut probe)
+                }));
+                let outcome = match result {
+                    Ok(generated) if generated == probe_expected => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/pretail: zero {class} -> {outcome}");
             }
             std::panic::set_hook(previous_hook);
         }

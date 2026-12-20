@@ -49,6 +49,15 @@ pub fn canonicalize_pretail_registers(state: &mut PretailState) {
     state.registers[15] = r15;
 }
 
+/// Canonicalize the entry memory measured by aggregate zero mutations:
+/// the heap, relocated RW and initial tail bytes do not affect the
+/// output and are zeroed; frame and source are preserved.
+pub fn canonicalize_pretail_memory(state: &mut PretailState) {
+    state.heap = [0; 0x4000];
+    state.data = [0; 0x5000];
+    state.tail = [0; PRETAIL_STATE_LEN];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

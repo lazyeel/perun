@@ -4,7 +4,8 @@
 //! Private differential gate for the repeated SSE circuit inside End's tag stage.
 
 use perun_adi_core::end_tag_round::{
-    canonicalize_tag_round_registers, transform_tag_round, TagRoundState, TAG_ROUND_OUTPUT_LEN,
+    canonicalize_tag_round_memory, canonicalize_tag_round_registers, transform_tag_round,
+    TagRoundState, TAG_ROUND_OUTPUT_LEN,
 };
 use std::path::{Path, PathBuf};
 
@@ -65,6 +66,7 @@ fn tag_round_matches_two_independent_native_states() {
     for case in ["case1", "case2"] {
         let (mut state, expected_a, expected_b) = load(&root.join(format!("{case}.bin")));
         canonicalize_tag_round_registers(&mut state);
+        canonicalize_tag_round_memory(&mut state);
         let (actual_a, actual_b) = transform_tag_round(&mut state);
         assert!(
             actual_a == expected_a,
@@ -90,6 +92,31 @@ fn tag_round_matches_two_independent_native_states() {
                     Err(_) => "panic",
                 };
                 eprintln!("{case}/tag_round: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
+
+        if std::env::var_os("PERUN_END_TAG_ROUND_MEMORY_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for class in ["frame", "heap", "data", "xmm"] {
+                let (mut probe, exp_a, exp_b) = load(&root.join(format!("{case}.bin")));
+                canonicalize_tag_round_registers(&mut probe);
+                match class {
+                    "frame" => probe.frame = vec![0; probe.frame.len()],
+                    "heap" => probe.heap = [0; HEAP_LEN],
+                    "data" => probe.data = [0; DATA_LEN],
+                    _ => probe.xmm = [[0; 16]; 16],
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_tag_round(&mut probe)
+                }));
+                let outcome = match result {
+                    Ok((gen_a, gen_b)) if gen_a == exp_a && gen_b == exp_b => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/tag_round: zero {class} -> {outcome}");
             }
             std::panic::set_hook(previous_hook);
         }
