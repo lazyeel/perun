@@ -1197,3 +1197,13 @@ R14/R15 (RAX, unlike source60, is not required), with canonical
 R9=`LIB+0x48c0`, R14=`LIB+0x24a90`, R15=`LIB+0x44c20`.
 `canonicalize_source24_registers` reproduces output+frame on
 **2/2 lineages**.
+
+---
+
+## 59. Cold GP ABIs also pass the End source bundles — 2026-12-20
+
+The source32a/source32b/source60 canonical GP functions derived from the
+cold same-process corpus also reproduce the independent End/Start bundle
+gates (`end_source32_corpus`, `end_source60_corpus`) on **2/2 states**
+each, confirming the ABI is a property of the shared circuits rather
+than one capture context.
