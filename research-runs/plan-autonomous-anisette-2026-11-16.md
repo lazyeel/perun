@@ -1238,3 +1238,13 @@ initial heap, relocated RW and tail bytes (frame+source remain), and
 tag_round output is independent of its heap. `canonicalize_pretail_memory`
 and `canonicalize_tag_round_memory` zero those classes; canonical runs
 still match on **2/2 lineages**. Tail needs every memory class.
+
+---
+
+## 63. Pretail frame narrowed to 20 RBW bytes — 2026-12-20
+
+Read-before-write over the exact pretail segment shows only 20 frame
+bytes are read before being written: qwords at `0x180` (`TAIL_ADDRESS`)
+and `0x3d0` (`SOURCE_ADDRESS`), both derived, plus a preserved dword at
+`0x4d0`. `canonicalize_pretail_memory` now zeroes the rest of the frame
+alongside heap/RW/tail; the gate still matches on **2/2 lineages**.

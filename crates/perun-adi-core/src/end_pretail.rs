@@ -49,10 +49,21 @@ pub fn canonicalize_pretail_registers(state: &mut PretailState) {
     state.registers[15] = r15;
 }
 
-/// Canonicalize the entry memory measured by aggregate zero mutations:
-/// the heap, relocated RW and initial tail bytes do not affect the
-/// output and are zeroed; frame and source are preserved.
+pub const SOURCE_ADDRESS: u64 = 0x7ffff7833800;
+
+/// Canonicalize the entry memory measured by aggregate zero mutations
+/// and read-before-write: the heap, relocated RW and initial tail bytes
+/// do not affect the output and are zeroed. The frame is reduced to its
+/// 20 read-before-write bytes — the qwords at `0x180`/`0x3d0` are derived
+/// as `TAIL_ADDRESS`/`SOURCE_ADDRESS` and the dword at `0x4d0` is
+/// preserved. The source buffer is preserved.
 pub fn canonicalize_pretail_memory(state: &mut PretailState) {
+    let mut dword_4d0 = [0u8; 4];
+    dword_4d0.copy_from_slice(&state.frame[0x4d0..0x4d4]);
+    state.frame = vec![0; state.frame.len()];
+    state.frame[0x180..0x188].copy_from_slice(&TAIL_ADDRESS.to_le_bytes());
+    state.frame[0x3d0..0x3d8].copy_from_slice(&SOURCE_ADDRESS.to_le_bytes());
+    state.frame[0x4d0..0x4d4].copy_from_slice(&dword_4d0);
     state.heap = [0; 0x4000];
     state.data = [0; 0x5000];
     state.tail = [0; PRETAIL_STATE_LEN];
