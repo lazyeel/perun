@@ -1065,3 +1065,19 @@ gate now reports `generated independent inputs=6` and **276/276 CPIM bytes on
 2/2 lineages**. The previous buffer's first sixteen bytes remain the seed
 circuit's explicit input boundary. Details are in
 `research-runs/source60-seed-circuit-2026-12-19.md`.
+
+---
+
+## 49. Previous source60 buffer generated — 2026-12-19
+
+The sixteen bytes consumed by the seed circuit are written by sixteen stores
+at `0xBC3D7`. Their exact decomposition is an 82-instruction prefix from
+`0xB8DD0` plus **fifteen identical 183-instruction blocks** (2,827 executed
+instructions), stopping before `0xBC3DC`. The state is GP + `0x4500` frame +
+one external qword + the 60-byte output workspace; it writes output `0..16`
+exactly once and reads no output bytes.
+
+`generate_source60_input_from_prevbuf` links prevbuf -> seed -> A/B/C/D. The
+cold gate reports `generated independent inputs=8` and **276/276 CPIM bytes on
+2/2 lineages**. The external qword's genesis and earlier stage genesis remain
+open. Details are in `research-runs/source60-prevbuf-circuit-2026-12-19.md`.

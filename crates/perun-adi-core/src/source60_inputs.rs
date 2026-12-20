@@ -59,6 +59,22 @@ impl Source60InputState {
     }
 }
 
+/// Generate the previous buffer, install it into the seed state, and then
+/// generate the complete source60 input from that seed.
+pub fn generate_source60_input_from_prevbuf(
+    prevbuf: &mut crate::source60_prevbuf::Source60PrevBufState,
+    seed: &mut crate::source60_seed::Source60SeedState,
+    a: &mut Source60InputState,
+    b: &mut Source60InputState,
+    c: &mut Source60InputState,
+    d: &mut Source60InputState,
+) -> [u8; OUTPUT_LEN] {
+    let previous = crate::source60_prevbuf::transform_source60_prevbuf(prevbuf);
+    seed.output = [0; OUTPUT_LEN];
+    seed.output[..16].copy_from_slice(&previous);
+    generate_source60_input_from_seed(seed, a, b, c, d)
+}
+
 /// Generate the seed, install it as stage A's only initial output bytes, and
 /// execute all four measured boundaries. Stage A output bytes `16..60` start
 /// at zero; B/C/D overwrite them through the linked handoff.

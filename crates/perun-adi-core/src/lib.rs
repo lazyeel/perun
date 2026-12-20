@@ -23,6 +23,8 @@
 //! * [`start_source24`] -- the exact 24-store Start instance of the measured
 //!   42-instruction source circuit;
 //! * [`start_source32c`] -- the two 488-instruction Start source-32c passes;
+//! * [`source60_prevbuf`] -- the producer of the previous 16-byte buffer read
+//!   by the source60 seed circuit;
 //! * [`source60_seed`] -- the straight-line producer of the 16-byte seed read
 //!   by source60-input stage A;
 //! * [`source60_inputs`] -- the four linked producers of the independent
@@ -172,6 +174,9 @@ mod source60_input_c_tables;
 mod source60_input_d_core;
 mod source60_input_d_tables;
 pub mod source60_inputs;
+pub mod source60_prevbuf;
+mod source60_prevbuf_core;
+mod source60_prevbuf_tables;
 pub mod source60_seed;
 mod source60_seed_core;
 mod source60_seed_tables;
