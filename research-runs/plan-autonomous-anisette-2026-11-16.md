@@ -1127,3 +1127,17 @@ All canonical forms reproduce their outputs on **2/2 lineages**, and the
 cold gate still reports `generated independent inputs=8` with
 **276/276 CPIM bytes**. Details are in
 `research-runs/source60-entry-canonicalization-2026-12-20.md`.
+
+---
+
+## 53. Warm source32 entry GP/memory canonicalization — 2026-12-20
+
+Zero mutations give the three warm stages explicit GP ABIs (initial
+RDX/RBP/R9/R12; two-pass eleven registers; final eleven registers), with
+source/static pointers installed canonically. Memory RBW collapses the
+boundaries to 59 frame bytes (initial, no low/high/RW), 280 frame bytes
+plus preserved high/RW (two-pass), and 8 frame + 16 low + 1 RW bytes
+(final), with layout pointers derived. All canonical forms reproduce
+their outputs on **2/2 lineages** and the cold gate still reports
+`generated independent inputs=8` with **276/276 CPIM bytes**. Details are
+in `research-runs/warm-source32-entry-canonicalization-2026-12-20.md`.

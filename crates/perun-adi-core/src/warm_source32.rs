@@ -17,6 +17,161 @@ pub const HIGH_HEAP_LEN: usize = 0x2800;
 pub const RW_WORD_COUNT: usize = 5;
 pub const SOURCE32_LEN: usize = 32;
 
+pub const LIB_BASE: u64 = 0x7ffff7679000;
+pub const SOURCE_ADDRESS: u64 = 0x7ffff780f2a4;
+
+/// Canonicalize the initial stage entry GP measured by zero mutations:
+/// preserve RBP/R9/R12, install the source pointer in RDX, zero the rest.
+pub fn canonicalize_source32_initial_registers(state: &mut WarmSource32State) {
+    let (rbp, r9, r12) = (state.registers[6], state.registers[9], state.registers[12]);
+    state.registers = [0; 16];
+    state.registers[3] = SOURCE_ADDRESS;
+    state.registers[6] = rbp;
+    state.registers[9] = r9;
+    state.registers[12] = r12;
+}
+
+/// Canonicalize the two-pass stage entry GP measured by zero mutations:
+/// preserve the scalar registers and RBP, install the static pointer in
+/// RDI and the source pointer in R9, zero the rest.
+pub fn canonicalize_source32_two_pass_registers(state: &mut WarmSource32State) {
+    let (rax, rcx, rdx, rbp, r8, r10, r11, r13, r14) = (
+        state.registers[0],
+        state.registers[2],
+        state.registers[3],
+        state.registers[6],
+        state.registers[8],
+        state.registers[10],
+        state.registers[11],
+        state.registers[13],
+        state.registers[14],
+    );
+    state.registers = [0; 16];
+    state.registers[0] = rax;
+    state.registers[2] = rcx;
+    state.registers[3] = rdx;
+    state.registers[5] = LIB_BASE + 0x184060;
+    state.registers[6] = rbp;
+    state.registers[8] = r8;
+    state.registers[9] = SOURCE_ADDRESS;
+    state.registers[10] = r10;
+    state.registers[11] = r11;
+    state.registers[13] = r13;
+    state.registers[14] = r14;
+}
+
+/// Canonicalize the final stage entry GP measured by zero mutations:
+/// preserve the scalar registers and RBP, install canonical static/data
+/// pointers, zero the rest.
+pub fn canonicalize_source32_final_registers(state: &mut WarmSource32State) {
+    let (rbx, rcx, rdi, rbp, r9, r10, r12) = (
+        state.registers[1],
+        state.registers[2],
+        state.registers[5],
+        state.registers[6],
+        state.registers[9],
+        state.registers[10],
+        state.registers[12],
+    );
+    state.registers = [0; 16];
+    state.registers[1] = rbx;
+    state.registers[2] = rcx;
+    state.registers[5] = rdi;
+    state.registers[6] = rbp;
+    state.registers[8] = LIB_BASE + 0x186158;
+    state.registers[9] = r9;
+    state.registers[10] = r10;
+    state.registers[12] = r12;
+    state.registers[13] = LIB_BASE + 0x184060;
+    state.registers[14] = LIB_BASE + 0x186108;
+    state.registers[15] = LIB_BASE + 0x48c0;
+}
+
+/// Canonicalize the initial stage entry memory to its measured
+/// read-before-write subset (59 frame bytes; no low/high/RW reads).
+/// The frame qwords at `0x4498` and `0x44b0` are derived as
+/// `RBP-0x44b0` and `SOURCE_ADDRESS`; the remaining frame bytes are
+/// explicit semantic inputs preserved from the caller.
+pub fn canonicalize_source32_initial_memory(state: &mut WarmSource32State) {
+    let rbp = state.registers[6];
+    let mut key = [0u8; 31];
+    key.copy_from_slice(&state.frame[0x51..0x70]);
+    let mut dword_44c8 = [0u8; 4];
+    dword_44c8.copy_from_slice(&state.frame[0x44c8..0x44cc]);
+    let mut qword_44d0 = [0u8; 8];
+    qword_44d0.copy_from_slice(&state.frame[0x44d0..0x44d8]);
+    state.frame = vec![0; FRAME_LEN];
+    state.low_heap = [0; LOW_HEAP_LEN];
+    state.high_heap = [0; HIGH_HEAP_LEN];
+    state.rw = [0; RW_WORD_COUNT];
+    state.frame[0x51..0x70].copy_from_slice(&key);
+    state.frame[0x4498..0x44a0].copy_from_slice(&rbp.wrapping_sub(0x44b0).to_le_bytes());
+    state.frame[0x44b0..0x44b8].copy_from_slice(&SOURCE_ADDRESS.to_le_bytes());
+    state.frame[0x44c8..0x44cc].copy_from_slice(&dword_44c8);
+    state.frame[0x44d0..0x44d8].copy_from_slice(&qword_44d0);
+}
+
+/// Canonicalize the two-pass stage entry memory to its measured frame
+/// read-before-write subset (280 bytes). The low heap is zeroed and the
+/// unused RW word is zeroed; the high heap and used RW words remain
+/// explicit semantic inputs preserved from the caller.
+pub fn canonicalize_source32_two_pass_memory(state: &mut WarmSource32State) {
+    let original = state.frame.clone();
+    state.frame = vec![0; FRAME_LEN];
+    for (lo, hi) in [
+        (0x41b0usize, 0x41b4usize),
+        (0x41c8, 0x41cc),
+        (0x41d0, 0x41d8),
+        (0x41e0, 0x41e4),
+        (0x41f0, 0x41f8),
+        (0x4208, 0x4210),
+        (0x4220, 0x4224),
+        (0x4250, 0x4254),
+        (0x42e8, 0x42f0),
+        (0x4308, 0x4310),
+        (0x4350, 0x435c),
+        (0x4370, 0x4378),
+        (0x4380, 0x4388),
+        (0x43a8, 0x43b0),
+        (0x43b8, 0x43d4),
+        (0x43d8, 0x4438),
+        (0x4440, 0x4448),
+        (0x4460, 0x4464),
+        (0x4468, 0x4470),
+        (0x4498, 0x44a0),
+        (0x44b0, 0x44b8),
+        (0x44c0, 0x44d8),
+    ] {
+        state.frame[lo..hi].copy_from_slice(&original[lo..hi]);
+    }
+    state.low_heap = [0; LOW_HEAP_LEN];
+    state.rw[1] = 0;
+}
+
+/// Canonicalize the final stage entry memory to its measured
+/// read-before-write subset (8 frame bytes, 16 low-heap bytes, one RW
+/// word; no high-heap reads). The low-heap qword at `0x108` is derived
+/// as `LIB+0x186080`; the remaining bytes are explicit semantic inputs
+/// preserved from the caller.
+pub fn canonicalize_source32_final_memory(state: &mut WarmSource32State) {
+    let mut frame_qword = [0u8; 8];
+    frame_qword.copy_from_slice(&state.frame[0x30a0..0x30a8]);
+    let mut dword_84 = [0u8; 4];
+    dword_84.copy_from_slice(&state.low_heap[0x84..0x88]);
+    let mut dword_158 = [0u8; 4];
+    dword_158.copy_from_slice(&state.low_heap[0x158..0x15c]);
+    let rw_word = state.rw[1];
+    state.frame = vec![0; FRAME_LEN];
+    state.low_heap = [0; LOW_HEAP_LEN];
+    state.high_heap = [0; HIGH_HEAP_LEN];
+    state.rw = [0; RW_WORD_COUNT];
+    state.frame[0x30a0..0x30a8].copy_from_slice(&frame_qword);
+    state.low_heap[0x84..0x88].copy_from_slice(&dword_84);
+    state.low_heap[0x108..0x110].copy_from_slice(&(LIB_BASE + 0x186080).to_le_bytes());
+    state.low_heap[0x158..0x15c].copy_from_slice(&dword_158);
+    state.rw[1] = rw_word;
+}
+
 /// Semantic state consumed and produced by each measured source-32 stage.
 #[derive(Clone)]
 pub struct WarmSource32State {
@@ -194,6 +349,97 @@ mod tests {
             let final_output = transform_source32_final(&mut final_state);
             assert_state(&final_state, &expected_final, case, "final");
             assert!(final_output == expected_final.source);
+
+            let (mut canonical, canonical_expected) = load_pair(&root, case, "initial");
+            canonical.source = [0; SOURCE32_LEN];
+            canonicalize_source32_initial_registers(&mut canonical);
+            let generated = transform_source32_initial(&mut canonical);
+            assert!(
+                generated == canonical_expected.source
+                    && canonical.frame == canonical_expected.frame,
+                "{case}/initial: canonical GP output/frame diverged"
+            );
+            let (mut canonical, canonical_expected) = load_pair(&root, case, "two_pass");
+            canonicalize_source32_two_pass_registers(&mut canonical);
+            let generated = transform_source32_two_pass(&mut canonical);
+            assert!(
+                generated == canonical_expected.source
+                    && canonical.frame == canonical_expected.frame,
+                "{case}/two_pass: canonical GP output/frame diverged"
+            );
+            let (mut canonical, canonical_expected) = load_pair(&root, case, "final");
+            canonicalize_source32_final_registers(&mut canonical);
+            let generated = transform_source32_final(&mut canonical);
+            assert!(
+                generated == canonical_expected.source
+                    && canonical.frame == canonical_expected.frame,
+                "{case}/final: canonical GP output/frame diverged"
+            );
+
+            let (mut canonical, canonical_expected) = load_pair(&root, case, "initial");
+            canonical.source = [0; SOURCE32_LEN];
+            canonicalize_source32_initial_registers(&mut canonical);
+            canonicalize_source32_initial_memory(&mut canonical);
+            let generated = transform_source32_initial(&mut canonical);
+            assert!(
+                generated == canonical_expected.source,
+                "{case}/initial: canonical GP/memory output diverged"
+            );
+            let (mut canonical, canonical_expected) = load_pair(&root, case, "two_pass");
+            canonicalize_source32_two_pass_registers(&mut canonical);
+            canonicalize_source32_two_pass_memory(&mut canonical);
+            let generated = transform_source32_two_pass(&mut canonical);
+            assert!(
+                generated == canonical_expected.source,
+                "{case}/two_pass: canonical GP/memory output diverged"
+            );
+            let (mut canonical, canonical_expected) = load_pair(&root, case, "final");
+            canonicalize_source32_final_registers(&mut canonical);
+            canonicalize_source32_final_memory(&mut canonical);
+            let generated = transform_source32_final(&mut canonical);
+            assert!(
+                generated == canonical_expected.source,
+                "{case}/final: canonical GP/memory output diverged"
+            );
+
+            if std::env::var_os("PERUN_WARM_SOURCE32_GP_CENSUS").is_some() {
+                let previous_hook = std::panic::take_hook();
+                std::panic::set_hook(Box::new(|_| {}));
+                type TransformFn = fn(&mut WarmSource32State) -> [u8; SOURCE32_LEN];
+                let transforms: [(&str, TransformFn); 3] = [
+                    ("initial", transform_source32_initial),
+                    ("two_pass", transform_source32_two_pass),
+                    ("final", transform_source32_final),
+                ];
+                for (stage_name, transform) in transforms {
+                    for index in 0..16 {
+                        let (mut probe, probe_expected) = load_pair(&root, case, stage_name);
+                        if stage_name == "initial" {
+                            probe.source = [0; SOURCE32_LEN];
+                        }
+                        probe.registers[index] = 0;
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            let generated = transform(&mut probe);
+                            (generated, probe)
+                        }));
+                        let outcome = match result {
+                            Ok((generated, final_state))
+                                if generated == probe_expected.source
+                                    && final_state.frame == probe_expected.frame =>
+                            {
+                                "output+frame match"
+                            }
+                            Ok((generated, _)) if generated == probe_expected.source => {
+                                "output-only match"
+                            }
+                            Ok(_) => "mismatch",
+                            Err(_) => "panic",
+                        };
+                        eprintln!("{case}/{stage_name}: zero GP[{index}] -> {outcome}");
+                    }
+                }
+                std::panic::set_hook(previous_hook);
+            }
         }
         eprintln!("Start source32: 3 stages, 2 lineages, full checkpoints and linked source");
     }

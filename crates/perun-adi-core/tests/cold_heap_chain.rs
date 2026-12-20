@@ -43,7 +43,12 @@ use perun_adi_core::source60_seed::{
 use perun_adi_core::spim::Spim;
 use perun_adi_core::start::{generate_cpim_from_cold_state, ColdStartInputs};
 use perun_adi_core::start_source32c::transform_start_source32c_pass;
-use perun_adi_core::warm_source32::{generate_warm_source32, WarmSource32State};
+use perun_adi_core::warm_source32::{
+    canonicalize_source32_final_memory, canonicalize_source32_final_registers,
+    canonicalize_source32_initial_memory, canonicalize_source32_initial_registers,
+    canonicalize_source32_two_pass_memory, canonicalize_source32_two_pass_registers,
+    generate_warm_source32, WarmSource32State,
+};
 use std::path::{Path, PathBuf};
 
 const SOURCE32_FRAME_LEN: usize = 0x4500;
@@ -376,6 +381,12 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         if let Some(warm_root) = warm_root.as_deref() {
             let (mut initial, mut two_pass, mut final_state) = load_warm_triple(warm_root, case);
             initial.source = [0; 0x20];
+            canonicalize_source32_initial_registers(&mut initial);
+            canonicalize_source32_two_pass_registers(&mut two_pass);
+            canonicalize_source32_final_registers(&mut final_state);
+            canonicalize_source32_initial_memory(&mut initial);
+            canonicalize_source32_two_pass_memory(&mut two_pass);
+            canonicalize_source32_final_memory(&mut final_state);
             let generated_warm =
                 generate_warm_source32(&mut initial, &mut two_pass, &mut final_state);
             assert!(
