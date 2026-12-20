@@ -3,7 +3,9 @@
 
 //! Private full-state differential gate for the first middle-tag stage.
 
-use perun_adi_core::end_tag_middle0::{transform_tag_middle0, TagMiddle0State};
+use perun_adi_core::end_tag_middle0::{
+    canonicalize_tag_middle0_registers, transform_tag_middle0, TagMiddle0State,
+};
 use perun_adi_core::end_tag_round::{transform_tag_round, TagRoundState, TAG_ROUND_OUTPUT_LEN};
 use std::path::{Path, PathBuf};
 
@@ -117,6 +119,40 @@ fn middle0_matches_two_complete_native_checkpoint_states() {
         let (mut state, expected) = load(&root.join(format!("{case}.bin")));
         transform_tag_middle0(&mut state);
         assert_state_eq(&state, &expected, case);
+
+        let (mut canonical, canonical_expected) = load(&root.join(format!("{case}.bin")));
+        canonicalize_tag_middle0_registers(&mut canonical);
+        transform_tag_middle0(&mut canonical);
+        assert!(
+            canonical.tag == canonical_expected.tag && canonical.frame == canonical_expected.frame,
+            "{case}: canonical GP tag/frame diverged"
+        );
+
+        if std::env::var_os("PERUN_END_TAG_MIDDLE0_GP_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for index in 0..16 {
+                let (mut probe, probe_expected) = load(&root.join(format!("{case}.bin")));
+                probe.registers[index] = 0;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_tag_middle0(&mut probe);
+                    probe
+                }));
+                let outcome = match result {
+                    Ok(final_state)
+                        if final_state.tag == probe_expected.tag
+                            && final_state.frame == probe_expected.frame =>
+                    {
+                        "output+frame match"
+                    }
+                    Ok(final_state) if final_state.tag == probe_expected.tag => "output-only match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/middle0: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
     }
     eprintln!("independent End middle-0: 2 complete checkpoint states matched");
 }

@@ -1207,3 +1207,16 @@ cold same-process corpus also reproduce the independent End/Start bundle
 gates (`end_source32_corpus`, `end_source60_corpus`) on **2/2 states**
 each, confirming the ABI is a property of the shared circuits rather
 than one capture context.
+
+---
+
+## 60. End pre-tail/tail/tag GP ABIs canonicalized — 2026-12-20
+
+Zero mutations over the End corpora give explicit GP ABIs for pretail
+(RSI derived as TAIL), tail, tag_round (derived R12/R14), final4
+(derived R11/R12/R13), middle0–3 (only RBP affects tag output in
+middle0–2, with frame-affecting registers preserved; middle3 derives
+RDI as TAIL+0x220) and tagfinal. All canonical forms reproduce their
+outputs on **2/2 lineages**, and the full tag chain still passes with
+native GP flow. Details are in
+`research-runs/end-tag-gp-canonicalization-2026-12-20.md`.

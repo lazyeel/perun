@@ -13,6 +13,22 @@ pub use crate::end_final4_core::{transform_final4, Final4State, InvalidFinal4Fra
 /// Length of the intermediate output buffer.
 pub const FINAL4_OUTPUT_LEN: usize = 20;
 
+pub const LIB_BASE: u64 = 0x7ffff7679000;
+
+/// Canonicalize the entry GP measured by zero mutations: preserve
+/// RBX/RBP/R9, derive R11=`RBP-0x43b0` and R13=`RBP-0x43d0`, install
+/// R12=`LIB+0x48c0`, and zero the rest.
+pub fn canonicalize_final4_registers(state: &mut Final4State) {
+    let (rbx, rbp, r9) = (state.registers[1], state.registers[6], state.registers[9]);
+    state.registers = [0; 16];
+    state.registers[1] = rbx;
+    state.registers[6] = rbp;
+    state.registers[9] = r9;
+    state.registers[11] = rbp.wrapping_sub(0x43b0);
+    state.registers[12] = LIB_BASE + 0x48c0;
+    state.registers[13] = rbp.wrapping_sub(0x43d0);
+}
+
 /// Return the four bytes consumed by the finalizer.
 pub fn final4(output: &[u8; FINAL4_OUTPUT_LEN]) -> [u8; 4] {
     output[16..20].try_into().expect("the final four bytes")

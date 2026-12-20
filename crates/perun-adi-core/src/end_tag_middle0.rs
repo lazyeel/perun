@@ -12,6 +12,16 @@ pub use crate::end_tag_middle0_core::{
     transform_tag_middle0, InvalidTagMiddle0StateFrame, TagMiddle0State,
 };
 
+/// Canonicalize the entry GP measured by zero mutations: preserve
+/// RDX/RBP and zero the rest. (Only RBP affects the tag output; RDX is
+/// additionally preserved so the final frame is unchanged.)
+pub fn canonicalize_tag_middle0_registers(state: &mut TagMiddle0State) {
+    let (rdx, rbp) = (state.registers[3], state.registers[6]);
+    state.registers = [0; 16];
+    state.registers[3] = rdx;
+    state.registers[6] = rbp;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -16,6 +16,22 @@ pub const TAG_ROUND_COUNT: usize = 64;
 /// Size of each intermediate output buffer.
 pub const TAG_ROUND_OUTPUT_LEN: usize = 0x400;
 
+pub const LIB_BASE: u64 = 0x7ffff7679000;
+pub const HIGH_ADDRESS: u64 = 0x7ffff78c8000;
+
+/// Canonicalize the entry GP measured by zero mutations: preserve
+/// RDX/RBP/R9, derive R12=`HIGH+0x3300` and R14=`LIB+0x24790`, and zero
+/// the remaining GP registers. XMM state is preserved unchanged.
+pub fn canonicalize_tag_round_registers(state: &mut TagRoundState) {
+    let (rdx, rbp, r9) = (state.registers[3], state.registers[6], state.registers[9]);
+    state.registers = [0; 16];
+    state.registers[3] = rdx;
+    state.registers[6] = rbp;
+    state.registers[9] = r9;
+    state.registers[12] = HIGH_ADDRESS + 0x3300;
+    state.registers[14] = LIB_BASE + 0x24790;
+}
+
 pub(crate) type Xmm = [u8; 16];
 
 pub(crate) fn word(value: &Xmm, lane: usize) -> u16 {

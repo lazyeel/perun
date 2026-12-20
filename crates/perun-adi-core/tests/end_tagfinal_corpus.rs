@@ -3,7 +3,9 @@
 
 //! Private differential gate for the final 16-byte End tag serializer.
 
-use perun_adi_core::end_tagfinal::{transform_tagfinal, TagFinalState, TAGFINAL_LEN};
+use perun_adi_core::end_tagfinal::{
+    canonicalize_tagfinal_registers, transform_tagfinal, TagFinalState, TAGFINAL_LEN,
+};
 use std::path::{Path, PathBuf};
 
 const FRAME_LEN: usize = 0x700;
@@ -48,9 +50,29 @@ fn tagfinal_matches_two_independent_native_states() {
     };
     for case in ["case1", "case2"] {
         let (mut state, expected) = load(&root.join(format!("{case}.bin")));
+        canonicalize_tagfinal_registers(&mut state);
         let actual = transform_tagfinal(&mut state);
         assert!(actual == expected, "{case}: final tag serializer diverged");
         assert!(state.tail == expected, "{case}: final tag state output");
+
+        if std::env::var_os("PERUN_END_TAGFINAL_GP_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for index in 0..16 {
+                let (mut probe, probe_expected) = load(&root.join(format!("{case}.bin")));
+                probe.registers[index] = 0;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_tagfinal(&mut probe)
+                }));
+                let outcome = match result {
+                    Ok(generated) if generated == probe_expected => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/tagfinal: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
     }
     eprintln!("independent End tag final: 2 states and 16 bytes per state matched");
 }

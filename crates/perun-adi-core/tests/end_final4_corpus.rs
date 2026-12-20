@@ -3,7 +3,9 @@
 
 //! Private full-state differential gate for the final-four producer.
 
-use perun_adi_core::end_final4::{final4, transform_final4, Final4State, FINAL4_OUTPUT_LEN};
+use perun_adi_core::end_final4::{
+    canonicalize_final4_registers, final4, transform_final4, Final4State, FINAL4_OUTPUT_LEN,
+};
 use std::path::{Path, PathBuf};
 
 const REGISTERS_LEN: usize = 128;
@@ -78,6 +80,39 @@ fn final4_producer_matches_two_complete_native_checkpoint_states() {
             final4(&actual) == expected_final4,
             "{case}: final-four word mismatch"
         );
+        let (mut canonical, canonical_expected, _) = load(&root.join(format!("{case}.bin")));
+        canonicalize_final4_registers(&mut canonical);
+        let generated = transform_final4(&mut canonical);
+        assert!(
+            generated == canonical_expected.tail && canonical.frame == canonical_expected.frame,
+            "{case}: canonical GP output/frame diverged"
+        );
+
+        if std::env::var_os("PERUN_END_FINAL4_GP_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for index in 0..16 {
+                let (mut probe, probe_expected, _) = load(&root.join(format!("{case}.bin")));
+                probe.registers[index] = 0;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let generated = transform_final4(&mut probe);
+                    (generated, probe)
+                }));
+                let outcome = match result {
+                    Ok((generated, final_state))
+                        if generated == probe_expected.tail
+                            && final_state.frame == probe_expected.frame =>
+                    {
+                        "output+frame match"
+                    }
+                    Ok((generated, _)) if generated == probe_expected.tail => "output-only match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/final4: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
     }
     eprintln!("independent End final-four: 2 complete states and 20 output bytes matched");
 }

@@ -3,7 +3,9 @@
 
 //! Private differential gate for the independent 34-block End tail circuit.
 
-use perun_adi_core::end_tail::{transform_tail, TailState, TAIL_LEN, TAIL_STATE_LEN};
+use perun_adi_core::end_tail::{
+    canonicalize_tail_registers, transform_tail, TailState, TAIL_LEN, TAIL_STATE_LEN,
+};
 use std::path::PathBuf;
 
 const FRAME_LEN: usize = 0x500;
@@ -42,6 +44,7 @@ fn tail_matches_two_independent_native_states() {
     };
     for case in ["case1", "case2"] {
         let (mut state, expected) = load(root.join(format!("{case}.bin")));
+        canonicalize_tail_registers(&mut state);
         let actual = transform_tail(&mut state);
         let mismatches = actual
             .iter()
@@ -60,6 +63,25 @@ fn tail_matches_two_independent_native_states() {
             state.tail[..TAIL_LEN] == expected,
             "{case}: returned state differs from the output"
         );
+
+        if std::env::var_os("PERUN_END_TAIL_GP_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for index in 0..16 {
+                let (mut probe, probe_expected) = load(root.join(format!("{case}.bin")));
+                probe.registers[index] = 0;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_tail(&mut probe)
+                }));
+                let outcome = match result {
+                    Ok(generated) if generated == probe_expected => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/tail: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
     }
     eprintln!("independent End tail: 2 states and 544 bytes per state matched");
 }
