@@ -18,6 +18,22 @@ pub const DATA_LEN: usize = 0x5000;
 pub const OUTPUT_ADDRESS: u64 = 0x7ffff780f25c;
 pub const OUTPUT_LEN: usize = 60;
 
+pub const LIB_BASE: u64 = 0x7ffff7679000;
+/// Canonical static pointer held in R11 at this boundary.
+pub const CANONICAL_R11: u64 = LIB_BASE + 0x184060;
+
+/// Canonicalize the entry GP ABI measured by independent zero mutations:
+/// only RBP (frame geometry), R11 (static pointer) and R15 (explicit scalar
+/// input) are required; every other GP may be zero.
+pub fn canonicalize_entry_registers(state: &mut Source60SeedState) {
+    let rbp = state.registers[6];
+    let r15 = state.registers[15];
+    state.registers = [0; 16];
+    state.registers[6] = rbp;
+    state.registers[11] = CANONICAL_R11;
+    state.registers[15] = r15;
+}
+
 #[derive(Clone)]
 pub struct Source60SeedState {
     pub registers: [u64; 16],
@@ -126,12 +142,57 @@ mod tests {
         };
         for case in ["case1", "case2"] {
             let (mut state, expected) = load_pair(&root, case);
+            canonicalize_entry_registers(&mut state);
+            let seed = transform_source60_seed(&mut state);
+            assert!(
+                seed == expected.output[..16],
+                "{case}: canonical-GP generated seed mismatch"
+            );
+            assert!(
+                state.frame == expected.frame,
+                "{case}: canonical-GP frame mismatch"
+            );
+            assert!(
+                state.output == expected.output,
+                "{case}: canonical-GP output mismatch"
+            );
+
+            let (mut state, expected) = load_pair(&root, case);
             let seed = transform_source60_seed(&mut state);
             assert_state(&state, &expected, case);
             assert!(
                 seed == expected.output[..16],
                 "{case}: generated seed mismatch"
             );
+
+            if std::env::var_os("PERUN_SOURCE60_SEED_GP_CENSUS").is_some() {
+                let previous_hook = std::panic::take_hook();
+                std::panic::set_hook(Box::new(|_| {}));
+                for index in 0..16 {
+                    let (mut probe, probe_expected) = load_pair(&root, case);
+                    probe.registers[index] = 0;
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let generated = transform_source60_seed(&mut probe);
+                        (generated, probe)
+                    }));
+                    let outcome = match result {
+                        Ok((generated, final_state))
+                            if generated == probe_expected.output[..16]
+                                && final_state.frame == probe_expected.frame
+                                && final_state.output == probe_expected.output =>
+                        {
+                            "output+frame match"
+                        }
+                        Ok((generated, _)) if generated == probe_expected.output[..16] => {
+                            "output-only match"
+                        }
+                        Ok(_) => "mismatch",
+                        Err(_) => "panic",
+                    };
+                    eprintln!("{case}: zero GP[{index}] -> {outcome}");
+                }
+                std::panic::set_hook(previous_hook);
+            }
         }
         eprintln!("source60 seed: 3,366 straight-line instructions, 2 lineages, full checkpoints");
     }

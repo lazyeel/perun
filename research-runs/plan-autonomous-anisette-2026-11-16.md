@@ -1098,3 +1098,16 @@ prevbuf gate passes with that input generated (zero output workspace) on
 `generated independent inputs=8` with **276/276 CPIM bytes**. Deriving the
 canonical allocator layout itself remains open. Details are in
 `research-runs/source60-prevbuf-input-genesis-2026-12-20.md`.
+
+---
+
+## 51. Prevbuf and seed GP ABIs canonicalized — 2026-12-20
+
+Independent zero mutations (not static read-before-write) show prevbuf needs
+only RBP + canonical R12 (`LIB+0x48c0`), and seed needs only RBP + canonical
+R11 (`LIB+0x184060`) + explicit scalar R15; all other GP may be zero without
+changing output or final frame on **2/2 lineages**. Both modules now expose
+`canonicalize_entry_registers`, the gates apply them by default, and the
+cold chain still reports `generated independent inputs=8` with
+**276/276 CPIM bytes**. Source60-input A–D GP canonicalization is next;
+details are in `research-runs/gp-canonicalization-2026-12-20.md`.

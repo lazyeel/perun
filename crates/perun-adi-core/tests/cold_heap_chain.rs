@@ -28,8 +28,12 @@ use perun_adi_core::source60_inputs::{
     generate_source60_input, generate_source60_input_from_prevbuf,
     generate_source60_input_from_seed, Source60InputState,
 };
-use perun_adi_core::source60_prevbuf::{apply_canonical_input, Source60PrevBufState};
-use perun_adi_core::source60_seed::Source60SeedState;
+use perun_adi_core::source60_prevbuf::{
+    apply_canonical_input, canonicalize_entry_registers, Source60PrevBufState,
+};
+use perun_adi_core::source60_seed::{
+    canonicalize_entry_registers as canonicalize_seed_registers, Source60SeedState,
+};
 use perun_adi_core::spim::Spim;
 use perun_adi_core::start::{generate_cpim_from_cold_state, ColdStartInputs};
 use perun_adi_core::start_source32c::transform_start_source32c_pass;
@@ -424,7 +428,9 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
             ) {
                 let mut prevbuf = load_source60_prevbuf_initial(prevbuf_root, case);
                 apply_canonical_input(&mut prevbuf);
+                canonicalize_entry_registers(&mut prevbuf);
                 let mut seed = load_source60_seed_initial(seed_root, case);
+                canonicalize_seed_registers(&mut seed);
                 let generated = generate_source60_input_from_prevbuf(
                     &mut prevbuf,
                     &mut seed,
@@ -437,6 +443,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
                 generated
             } else if let Some(seed_root) = source60_seed_root.as_deref() {
                 let mut seed = load_source60_seed_initial(seed_root, case);
+                canonicalize_seed_registers(&mut seed);
                 let generated = generate_source60_input_from_seed(
                     &mut seed,
                     &mut input_a,

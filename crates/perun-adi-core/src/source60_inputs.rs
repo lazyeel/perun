@@ -206,6 +206,43 @@ mod tests {
             transform_source60_input_d(&mut individual);
             assert_state(&individual, &expected_d, &format!("{case}/d"));
 
+            if std::env::var_os("PERUN_SOURCE60_INPUTS_GP_CENSUS").is_some() {
+                let previous_hook = std::panic::take_hook();
+                std::panic::set_hook(Box::new(|_| {}));
+                type TransformFn = fn(&mut Source60InputState);
+                let transforms: [(&str, TransformFn); 4] = [
+                    ("a", transform_source60_input_a),
+                    ("b", transform_source60_input_b),
+                    ("c", transform_source60_input_c),
+                    ("d", transform_source60_input_d),
+                ];
+                for (stage_name, transform) in transforms {
+                    for index in 0..16 {
+                        let (mut probe, probe_expected) = load_pair(&root, case, stage_name);
+                        probe.registers[index] = 0;
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            transform(&mut probe);
+                            probe
+                        }));
+                        let outcome = match result {
+                            Ok(final_state)
+                                if final_state.output == probe_expected.output
+                                    && final_state.frame == probe_expected.frame =>
+                            {
+                                "output+frame match"
+                            }
+                            Ok(final_state) if final_state.output == probe_expected.output => {
+                                "output-only match"
+                            }
+                            Ok(_) => "mismatch",
+                            Err(_) => "panic",
+                        };
+                        eprintln!("{case}/{stage_name}: zero GP[{index}] -> {outcome}");
+                    }
+                }
+                std::panic::set_hook(previous_hook);
+            }
+
             let output = generate_source60_input(&mut a, &mut b, &mut c, &mut d);
             assert_state(&a, &expected_a, &format!("{case}/linked-a"));
             assert_state(&b, &expected_b, &format!("{case}/linked-b"));

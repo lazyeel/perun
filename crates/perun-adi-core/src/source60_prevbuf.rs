@@ -27,6 +27,20 @@ pub fn apply_canonical_input(state: &mut Source60PrevBufState) {
     state.input = CANONICAL_INPUT;
 }
 
+pub const LIB_BASE: u64 = 0x7ffff7679000;
+/// Canonical dispatch-table pointer held in R12 at this boundary.
+pub const CANONICAL_R12: u64 = LIB_BASE + 0x48c0;
+
+/// Canonicalize the entry GP ABI measured by independent zero mutations:
+/// only RBP (frame geometry) and R12 (static dispatch table) are required;
+/// every other GP may be zero without changing the generated buffer or frame.
+pub fn canonicalize_entry_registers(state: &mut Source60PrevBufState) {
+    let rbp = state.registers[6];
+    state.registers = [0; 16];
+    state.registers[6] = rbp;
+    state.registers[12] = CANONICAL_R12;
+}
+
 #[derive(Clone)]
 pub struct Source60PrevBufState {
     pub registers: [u64; 16],
@@ -142,6 +156,24 @@ mod tests {
         for case in ["case1", "case2"] {
             let (mut state, expected) = load_pair(&root, case);
             apply_canonical_input(&mut state);
+            canonicalize_entry_registers(&mut state);
+            state.output = [0; OUTPUT_LEN];
+            let generated = transform_source60_prevbuf(&mut state);
+            assert!(
+                generated == expected.output[..16],
+                "{case}: canonical-GP generated previous buffer mismatch"
+            );
+            assert!(
+                state.frame == expected.frame,
+                "{case}: canonical-GP frame mismatch"
+            );
+            assert!(
+                state.output == expected.output,
+                "{case}: canonical-GP output mismatch"
+            );
+
+            let (mut state, expected) = load_pair(&root, case);
+            apply_canonical_input(&mut state);
             state.output = [0; OUTPUT_LEN];
             let generated = transform_source60_prevbuf(&mut state);
             assert_state(&state, &expected, case);
@@ -149,6 +181,37 @@ mod tests {
                 generated == expected.output[..16],
                 "{case}: generated previous buffer mismatch"
             );
+
+            if std::env::var_os("PERUN_PREVBUF_GP_CENSUS").is_some() {
+                let previous_hook = std::panic::take_hook();
+                std::panic::set_hook(Box::new(|_| {}));
+                for index in 0..16 {
+                    let (mut probe, probe_expected) = load_pair(&root, case);
+                    apply_canonical_input(&mut probe);
+                    probe.output = [0; OUTPUT_LEN];
+                    probe.registers[index] = 0;
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let generated = transform_source60_prevbuf(&mut probe);
+                        (generated, probe)
+                    }));
+                    let outcome = match result {
+                        Ok((generated, final_state))
+                            if generated == probe_expected.output[..16]
+                                && final_state.frame == probe_expected.frame
+                                && final_state.output == probe_expected.output =>
+                        {
+                            "output+frame match"
+                        }
+                        Ok((generated, _)) if generated == probe_expected.output[..16] => {
+                            "output-only match"
+                        }
+                        Ok(_) => "mismatch",
+                        Err(_) => "panic",
+                    };
+                    eprintln!("{case}: zero GP[{index}] -> {outcome}");
+                }
+                std::panic::set_hook(previous_hook);
+            }
         }
         eprintln!("source60 prevbuf: 82 + 15x183 instructions, 2 lineages, zero initial output");
     }
