@@ -41,6 +41,31 @@ pub fn canonicalize_entry_registers(state: &mut Source60PrevBufState) {
     state.registers[12] = CANONICAL_R12;
 }
 
+/// Frame ranges whose initial bytes can affect the generated buffer.
+/// Read-before-write gives five ranges (48 bytes); per-byte XOR mutations
+/// show `0x3a18..0x3a20` and `0x4390..0x4398` are output-inert, leaving the
+/// three ranges below (32 bytes).
+pub const REQUIRED_FRAME_RANGES: [(usize, usize); 3] =
+    [(0x120, 0x130), (0x3740, 0x3748), (0x3f38, 0x3f40)];
+
+/// Canonicalize the entry frame to the measured output-required subset.
+/// The qword at `0x3740` is derived as the address of frame+0x120
+/// (`RBP-0x43e0`); the 16-byte key at `0x120` and the scalar at `0x3f38`
+/// remain explicit semantic inputs preserved from the caller. Every other
+/// frame byte is zeroed. This preserves the generated 16-byte buffer, not
+/// the native final frame (whose inert initial bytes are not reproduced).
+pub fn canonicalize_entry_frame(state: &mut Source60PrevBufState) {
+    let rbp = state.registers[6];
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&state.frame[0x120..0x130]);
+    let mut scalar = [0u8; 8];
+    scalar.copy_from_slice(&state.frame[0x3f38..0x3f40]);
+    state.frame.fill(0);
+    state.frame[0x120..0x130].copy_from_slice(&key);
+    state.frame[0x3740..0x3748].copy_from_slice(&rbp.wrapping_sub(0x43e0).to_le_bytes());
+    state.frame[0x3f38..0x3f40].copy_from_slice(&scalar);
+}
+
 #[derive(Clone)]
 pub struct Source60PrevBufState {
     pub registers: [u64; 16],
@@ -157,6 +182,17 @@ mod tests {
             let (mut state, expected) = load_pair(&root, case);
             apply_canonical_input(&mut state);
             canonicalize_entry_registers(&mut state);
+            canonicalize_entry_frame(&mut state);
+            state.output = [0; OUTPUT_LEN];
+            let generated = transform_source60_prevbuf(&mut state);
+            assert!(
+                generated == expected.output[..16],
+                "{case}: canonical-GP/frame generated previous buffer mismatch"
+            );
+
+            let (mut state, expected) = load_pair(&root, case);
+            apply_canonical_input(&mut state);
+            canonicalize_entry_registers(&mut state);
             state.output = [0; OUTPUT_LEN];
             let generated = transform_source60_prevbuf(&mut state);
             assert!(
@@ -209,6 +245,72 @@ mod tests {
                         Err(_) => "panic",
                     };
                     eprintln!("{case}: zero GP[{index}] -> {outcome}");
+                }
+                std::panic::set_hook(previous_hook);
+            }
+
+            if std::env::var_os("PERUN_PREVBUF_FRAME_CENSUS").is_some() {
+                let previous_hook = std::panic::take_hook();
+                std::panic::set_hook(Box::new(|_| {}));
+                let candidate_ranges = [
+                    (0x120usize, 0x130usize),
+                    (0x3740, 0x3748),
+                    (0x3a18, 0x3a20),
+                    (0x3f38, 0x3f40),
+                    (0x4390, 0x4398),
+                ];
+                let run_probe = |probe: &mut Source60PrevBufState| {
+                    apply_canonical_input(probe);
+                    canonicalize_entry_registers(probe);
+                    probe.output = [0; OUTPUT_LEN];
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        transform_source60_prevbuf(probe)
+                    }))
+                };
+                {
+                    let (mut probe, probe_expected) = load_pair(&root, case);
+                    let original_frame = probe.frame.clone();
+                    probe.frame = vec![0; FRAME_LEN];
+                    for (lo, hi) in candidate_ranges {
+                        probe.frame[lo..hi].copy_from_slice(&original_frame[lo..hi]);
+                    }
+                    let outcome = match run_probe(&mut probe) {
+                        Ok(generated) if generated == probe_expected.output[..16] => "output match",
+                        Ok(_) => "mismatch",
+                        Err(_) => "panic",
+                    };
+                    eprintln!("{case}: frame keep-RBW-only -> {outcome}");
+                }
+                for (lo, hi) in candidate_ranges {
+                    let (mut probe, probe_expected) = load_pair(&root, case);
+                    let original_frame = probe.frame.clone();
+                    probe.frame = vec![0; FRAME_LEN];
+                    for (range_lo, range_hi) in candidate_ranges {
+                        if range_lo != lo {
+                            probe.frame[range_lo..range_hi]
+                                .copy_from_slice(&original_frame[range_lo..range_hi]);
+                        }
+                    }
+                    let outcome = match run_probe(&mut probe) {
+                        Ok(generated) if generated == probe_expected.output[..16] => "output match",
+                        Ok(_) => "mismatch",
+                        Err(_) => "panic",
+                    };
+                    eprintln!("{case}: frame zero range {lo:#x}..{hi:#x} -> {outcome}");
+                }
+                for (lo, hi) in candidate_ranges {
+                    for offset in lo..hi {
+                        let (mut probe, probe_expected) = load_pair(&root, case);
+                        probe.frame[offset] ^= 0xff;
+                        let outcome = match run_probe(&mut probe) {
+                            Ok(generated) if generated == probe_expected.output[..16] => {
+                                "output match"
+                            }
+                            Ok(_) => "mismatch",
+                            Err(_) => "panic",
+                        };
+                        eprintln!("{case}: frame xor byte {offset:#x} -> {outcome}");
+                    }
                 }
                 std::panic::set_hook(previous_hook);
             }

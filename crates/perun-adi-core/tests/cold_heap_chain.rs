@@ -25,13 +25,19 @@ use perun_adi_core::preplanter::{
     REQUIRED_FRAME_SEGMENTS,
 };
 use perun_adi_core::source60_inputs::{
+    canonicalize_source60_input_a_memory, canonicalize_source60_input_a_registers,
+    canonicalize_source60_input_b_memory, canonicalize_source60_input_b_registers,
+    canonicalize_source60_input_c_memory, canonicalize_source60_input_c_registers,
+    canonicalize_source60_input_d_memory, canonicalize_source60_input_d_registers,
     generate_source60_input, generate_source60_input_from_prevbuf,
     generate_source60_input_from_seed, Source60InputState,
 };
 use perun_adi_core::source60_prevbuf::{
-    apply_canonical_input, canonicalize_entry_registers, Source60PrevBufState,
+    apply_canonical_input, canonicalize_entry_frame, canonicalize_entry_registers,
+    Source60PrevBufState,
 };
 use perun_adi_core::source60_seed::{
+    canonicalize_entry_frame as canonicalize_seed_frame,
     canonicalize_entry_registers as canonicalize_seed_registers, Source60SeedState,
 };
 use perun_adi_core::spim::Spim;
@@ -422,6 +428,14 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         if let Some(inputs_root) = source60_inputs_root.as_deref() {
             let (mut input_a, mut input_b, mut input_c, mut input_d) =
                 load_source60_quadruple(inputs_root, case);
+            canonicalize_source60_input_a_registers(&mut input_a);
+            canonicalize_source60_input_b_registers(&mut input_b);
+            canonicalize_source60_input_c_registers(&mut input_c);
+            canonicalize_source60_input_d_registers(&mut input_d);
+            canonicalize_source60_input_a_memory(&mut input_a);
+            canonicalize_source60_input_b_memory(&mut input_b);
+            canonicalize_source60_input_c_memory(&mut input_c);
+            canonicalize_source60_input_d_memory(&mut input_d);
             let generated_input = if let (Some(prevbuf_root), Some(seed_root)) = (
                 source60_prevbuf_root.as_deref(),
                 source60_seed_root.as_deref(),
@@ -429,8 +443,10 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
                 let mut prevbuf = load_source60_prevbuf_initial(prevbuf_root, case);
                 apply_canonical_input(&mut prevbuf);
                 canonicalize_entry_registers(&mut prevbuf);
+                canonicalize_entry_frame(&mut prevbuf);
                 let mut seed = load_source60_seed_initial(seed_root, case);
                 canonicalize_seed_registers(&mut seed);
+                canonicalize_seed_frame(&mut seed);
                 let generated = generate_source60_input_from_prevbuf(
                     &mut prevbuf,
                     &mut seed,
@@ -444,6 +460,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
             } else if let Some(seed_root) = source60_seed_root.as_deref() {
                 let mut seed = load_source60_seed_initial(seed_root, case);
                 canonicalize_seed_registers(&mut seed);
+                canonicalize_seed_frame(&mut seed);
                 let generated = generate_source60_input_from_seed(
                     &mut seed,
                     &mut input_a,

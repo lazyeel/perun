@@ -1111,3 +1111,19 @@ changing output or final frame on **2/2 lineages**. Both modules now expose
 cold chain still reports `generated independent inputs=8` with
 **276/276 CPIM bytes**. Source60-input A–D GP canonicalization is next;
 details are in `research-runs/gp-canonicalization-2026-12-20.md`.
+
+---
+
+## 52. Source60 chain GP/memory entry canonicalization — 2026-12-20
+
+A–D entry GP are canonicalized from measured preserved scalars plus
+LIB/DATA/OUTPUT/RBP-derived pointers; their frame/RW boundaries collapse
+to the RBW subsets (A 0+24 bytes, B 3+16, C/D 19+16), with the shared RW
+qword at `0x4108` derived as `DATA+0x4080`. Prevbuf frame RBW (48 bytes)
+narrows by XOR mutation to 32 required bytes, with the `0x3740` pointer
+derived from RBP. Seed frame RBW (112 bytes) is preserved as the explicit
+subset, with its eight HIGH pointers and the OUTPUT qword derived.
+All canonical forms reproduce their outputs on **2/2 lineages**, and the
+cold gate still reports `generated independent inputs=8` with
+**276/276 CPIM bytes**. Details are in
+`research-runs/source60-entry-canonicalization-2026-12-20.md`.

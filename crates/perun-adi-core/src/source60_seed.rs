@@ -34,6 +34,49 @@ pub fn canonicalize_entry_registers(state: &mut Source60SeedState) {
     state.registers[15] = r15;
 }
 
+/// Frame ranges read before any write in the seed circuit (112 bytes).
+pub const REQUIRED_FRAME_RANGES: [(usize, usize); 8] = [
+    (0x35e8, 0x3628),
+    (0x3970, 0x3978),
+    (0x42f8, 0x42fc),
+    (0x4340, 0x434c),
+    (0x4380, 0x4388),
+    (0x4450, 0x4458),
+    (0x44b0, 0x44b4),
+    (0x44b8, 0x44bc),
+];
+
+/// Canonicalize the entry frame to the measured read-before-write subset.
+/// The eight qwords at `0x35e8` are derived HIGH-heap pointers and the
+/// qword at `0x3970` is derived as `OUTPUT_ADDRESS`; the remaining scalar
+/// ranges are explicit semantic inputs preserved from the caller. Every
+/// other frame byte is zeroed. This preserves the generated seed, not the
+/// native final frame.
+pub fn canonicalize_entry_frame(state: &mut Source60SeedState) {
+    let original = state.frame.clone();
+    state.frame = vec![0; FRAME_LEN];
+    for (lo, hi) in [
+        (0x42f8usize, 0x42fcusize),
+        (0x4340, 0x434c),
+        (0x4380, 0x4388),
+        (0x4450, 0x4458),
+        (0x44b0, 0x44b4),
+        (0x44b8, 0x44bc),
+    ] {
+        state.frame[lo..hi].copy_from_slice(&original[lo..hi]);
+    }
+    for (index, high_offset) in [
+        0x100u64, 0x1a00, 0x2400, 0x1500, 0x1000, 0xb00, 0x600, 0x1f00,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let at = 0x35e8 + index * 8;
+        state.frame[at..at + 8].copy_from_slice(&(HIGH_ADDRESS + high_offset).to_le_bytes());
+    }
+    state.frame[0x3970..0x3978].copy_from_slice(&OUTPUT_ADDRESS.to_le_bytes());
+}
+
 #[derive(Clone)]
 pub struct Source60SeedState {
     pub registers: [u64; 16],
@@ -143,6 +186,15 @@ mod tests {
         for case in ["case1", "case2"] {
             let (mut state, expected) = load_pair(&root, case);
             canonicalize_entry_registers(&mut state);
+            canonicalize_entry_frame(&mut state);
+            let seed = transform_source60_seed(&mut state);
+            assert!(
+                seed == expected.output[..16],
+                "{case}: canonical-GP/frame generated seed mismatch"
+            );
+
+            let (mut state, expected) = load_pair(&root, case);
+            canonicalize_entry_registers(&mut state);
             let seed = transform_source60_seed(&mut state);
             assert!(
                 seed == expected.output[..16],
@@ -190,6 +242,73 @@ mod tests {
                         Err(_) => "panic",
                     };
                     eprintln!("{case}: zero GP[{index}] -> {outcome}");
+                }
+                std::panic::set_hook(previous_hook);
+            }
+
+            if std::env::var_os("PERUN_SOURCE60_SEED_FRAME_CENSUS").is_some() {
+                let previous_hook = std::panic::take_hook();
+                std::panic::set_hook(Box::new(|_| {}));
+                let candidate_ranges = [
+                    (0x35e8usize, 0x3628usize),
+                    (0x3970, 0x3978),
+                    (0x42f8, 0x42fc),
+                    (0x4340, 0x434c),
+                    (0x4380, 0x4388),
+                    (0x4450, 0x4458),
+                    (0x44b0, 0x44b4),
+                    (0x44b8, 0x44bc),
+                ];
+                let run_probe = |probe: &mut Source60SeedState| {
+                    canonicalize_entry_registers(probe);
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        transform_source60_seed(probe)
+                    }))
+                };
+                {
+                    let (mut probe, probe_expected) = load_pair(&root, case);
+                    let original_frame = probe.frame.clone();
+                    probe.frame = vec![0; FRAME_LEN];
+                    for (lo, hi) in candidate_ranges {
+                        probe.frame[lo..hi].copy_from_slice(&original_frame[lo..hi]);
+                    }
+                    let outcome = match run_probe(&mut probe) {
+                        Ok(generated) if generated == probe_expected.output[..16] => "output match",
+                        Ok(_) => "mismatch",
+                        Err(_) => "panic",
+                    };
+                    eprintln!("{case}: frame keep-RBW-only -> {outcome}");
+                }
+                for (lo, hi) in candidate_ranges {
+                    let (mut probe, probe_expected) = load_pair(&root, case);
+                    let original_frame = probe.frame.clone();
+                    probe.frame = vec![0; FRAME_LEN];
+                    for (range_lo, range_hi) in candidate_ranges {
+                        if range_lo != lo {
+                            probe.frame[range_lo..range_hi]
+                                .copy_from_slice(&original_frame[range_lo..range_hi]);
+                        }
+                    }
+                    let outcome = match run_probe(&mut probe) {
+                        Ok(generated) if generated == probe_expected.output[..16] => "output match",
+                        Ok(_) => "mismatch",
+                        Err(_) => "panic",
+                    };
+                    eprintln!("{case}: frame zero range {lo:#x}..{hi:#x} -> {outcome}");
+                }
+                for (lo, hi) in candidate_ranges {
+                    for offset in lo..hi {
+                        let (mut probe, probe_expected) = load_pair(&root, case);
+                        probe.frame[offset] ^= 0xff;
+                        let outcome = match run_probe(&mut probe) {
+                            Ok(generated) if generated == probe_expected.output[..16] => {
+                                "output match"
+                            }
+                            Ok(_) => "mismatch",
+                            Err(_) => "panic",
+                        };
+                        eprintln!("{case}: frame xor byte {offset:#x} -> {outcome}");
+                    }
                 }
                 std::panic::set_hook(previous_hook);
             }
