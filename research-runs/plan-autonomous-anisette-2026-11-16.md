@@ -1154,3 +1154,15 @@ bytes (127 ranges). Both canonical forms reproduce their outputs on
 `generated independent inputs=8` with **276/276 CPIM bytes**. The
 preserved high/RW bytes remain explicit dynamic-state inputs; their
 upstream genesis joins the allocator-layout boundary.
+
+---
+
+## 55. Cold source32/source60 GP ABIs canonicalized — 2026-12-20
+
+Zero mutations on the cold corpus give explicit GP ABIs for source32a
+(RDI derived from RBP, canonical R12/R15), source32b (five preserved
+registers), source32c passes 1–2 (pass 2 additionally needs RCX; canonical
+R11), and source60 (canonical R9/R14/R15). The cold gate applies all of
+them by default and still reports `generated independent inputs=8` with
+**276/276 CPIM bytes**. Details are in
+`research-runs/cold-source32-source60-gp-canonicalization-2026-12-20.md`.

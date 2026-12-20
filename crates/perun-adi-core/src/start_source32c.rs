@@ -12,6 +12,50 @@ pub use crate::start_source32c_core::transform_start_source32c_pass;
 
 pub const SOURCE32C_LEN: usize = 0x20;
 
+pub const LIB_BASE: u64 = 0x7ffff7679000;
+
+fn canonicalize_start_source32c_registers(state: &mut Source32cState, preserve_rcx: bool) {
+    let (rax, rcx, rdx, rsi, rbp, r9, r10, r12, r13, r15) = (
+        state.registers[0],
+        state.registers[2],
+        state.registers[3],
+        state.registers[4],
+        state.registers[6],
+        state.registers[9],
+        state.registers[10],
+        state.registers[12],
+        state.registers[13],
+        state.registers[15],
+    );
+    state.registers = [0; 16];
+    state.registers[0] = rax;
+    if preserve_rcx {
+        state.registers[2] = rcx;
+    }
+    state.registers[3] = rdx;
+    state.registers[4] = rsi;
+    state.registers[6] = rbp;
+    state.registers[9] = r9;
+    state.registers[10] = r10;
+    state.registers[11] = LIB_BASE + 0x184060;
+    state.registers[12] = r12;
+    state.registers[13] = r13;
+    state.registers[15] = r15;
+}
+
+/// Canonicalize the first pass entry GP measured by zero mutations:
+/// preserve the scalar registers and RBP, install R11=`LIB+0x184060`,
+/// zero the rest (RCX is not required on this pass).
+pub fn canonicalize_start_source32c_pass1_registers(state: &mut Source32cState) {
+    canonicalize_start_source32c_registers(state, false);
+}
+
+/// Canonicalize the second pass entry GP measured by zero mutations;
+/// RCX is additionally required on this pass.
+pub fn canonicalize_start_source32c_pass2_registers(state: &mut Source32cState) {
+    canonicalize_start_source32c_registers(state, true);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

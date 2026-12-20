@@ -15,6 +15,24 @@ pub const SOURCE32B_LEN: usize = 0x20;
 /// Number of input bytes transformed by this stage.
 pub const SOURCE32B_INPUT_LEN: usize = 0x20;
 
+/// Canonicalize the entry GP measured by zero mutations on the cold
+/// same-process lineages: preserve RBX/RSI/RBP/R13/R14 and zero the rest.
+pub fn canonicalize_source32b_registers(state: &mut Source32bState) {
+    let (rbx, rsi, rbp, r13, r14) = (
+        state.registers[1],
+        state.registers[4],
+        state.registers[6],
+        state.registers[13],
+        state.registers[14],
+    );
+    state.registers = [0; 16];
+    state.registers[1] = rbx;
+    state.registers[4] = rsi;
+    state.registers[6] = rbp;
+    state.registers[13] = r13;
+    state.registers[14] = r14;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

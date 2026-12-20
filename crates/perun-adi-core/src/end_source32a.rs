@@ -15,6 +15,30 @@ pub const SOURCE32A_LEN: usize = 0x20;
 /// Number of independent source bytes consumed by this stage.
 pub const SOURCE32A_INPUT_LEN: usize = 0x20;
 
+pub const LIB_BASE: u64 = 0x7ffff7679000;
+
+/// Canonicalize the entry GP measured by zero mutations on the cold
+/// same-process lineages: preserve RBX/RCX/RBP/R9/R13, derive RDI as
+/// `RBP+0x3f20`, install canonical R12/R15 pointers, zero the rest.
+pub fn canonicalize_source32a_registers(state: &mut Source32aState) {
+    let (rbx, rcx, rbp, r9, r13) = (
+        state.registers[1],
+        state.registers[2],
+        state.registers[6],
+        state.registers[9],
+        state.registers[13],
+    );
+    state.registers = [0; 16];
+    state.registers[1] = rbx;
+    state.registers[2] = rcx;
+    state.registers[5] = rbp.wrapping_add(0x3f20);
+    state.registers[6] = rbp;
+    state.registers[9] = r9;
+    state.registers[12] = LIB_BASE + 0x184060;
+    state.registers[13] = r13;
+    state.registers[15] = LIB_BASE + 0x7fd0;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

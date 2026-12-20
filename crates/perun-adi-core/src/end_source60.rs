@@ -15,6 +15,38 @@ pub const SOURCE60_LEN: usize = 0x3c;
 /// Number of independent source bytes consumed by this stage.
 pub const SOURCE60_INPUT_LEN: usize = 0x3c;
 
+pub const LIB_BASE: u64 = 0x7ffff7679000;
+
+/// Canonicalize the entry GP measured by zero mutations on the cold
+/// same-process lineages: preserve the scalar registers and RBP, install
+/// canonical R9/R14/R15 pointers, and zero RDI/RSP/R8/R13.
+pub fn canonicalize_source60_registers(state: &mut Source60State) {
+    let (rax, rbx, rcx, rdx, rsi, rbp, r10, r11, r12) = (
+        state.registers[0],
+        state.registers[1],
+        state.registers[2],
+        state.registers[3],
+        state.registers[4],
+        state.registers[6],
+        state.registers[10],
+        state.registers[11],
+        state.registers[12],
+    );
+    state.registers = [0; 16];
+    state.registers[0] = rax;
+    state.registers[1] = rbx;
+    state.registers[2] = rcx;
+    state.registers[3] = rdx;
+    state.registers[4] = rsi;
+    state.registers[6] = rbp;
+    state.registers[9] = LIB_BASE + 0x48c0;
+    state.registers[10] = r10;
+    state.registers[11] = r11;
+    state.registers[12] = r12;
+    state.registers[14] = LIB_BASE + 0x24a90;
+    state.registers[15] = LIB_BASE + 0x44c20;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
