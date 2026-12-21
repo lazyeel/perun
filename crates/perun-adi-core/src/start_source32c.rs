@@ -56,9 +56,40 @@ pub fn canonicalize_start_source32c_pass2_registers(state: &mut Source32cState) 
     canonicalize_start_source32c_registers(state, true);
 }
 
-/// Canonicalize the entry heap measured by aggregate zero mutations:
-/// the heap does not affect the output of either pass and is zeroed.
+pub const HIGH_ADDRESS: u64 = 0x7ffff78c8000;
+
+/// Canonicalize the entry memory measured by aggregate zero mutations
+/// and read-before-write: the heap is not read and is zeroed; the frame
+/// is reduced to its 164 read-before-write bytes in 7 ranges (HIGH
+/// pointer qwords at `0x430/0x490/0x4a0/0x4a8` derived); RW is reduced
+/// to the three qwords at `0x2650/0x28e0/0x2cf0`.
 pub fn canonicalize_start_source32c_memory(state: &mut Source32cState) {
+    let original_frame = state.frame.clone();
+    let original_data = state.data;
+    state.frame = vec![0; state.frame.len()];
+    for (lo, hi) in [
+        (0x30cusize, 0x310usize),
+        (0x320, 0x358),
+        (0x388, 0x3b0),
+        (0x3b8, 0x3d0),
+        (0x430, 0x438),
+        (0x490, 0x49c),
+        (0x4a0, 0x4b4),
+    ] {
+        state.frame[lo..hi].copy_from_slice(&original_frame[lo..hi]);
+    }
+    for (offset, value) in [
+        (0x430usize, HIGH_ADDRESS + 0x600),
+        (0x490, HIGH_ADDRESS + 0x1500),
+        (0x4a0, HIGH_ADDRESS + 0xb00),
+        (0x4a8, HIGH_ADDRESS + 0x100),
+    ] {
+        state.frame[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    state.data = [0; 0x5000];
+    for offset in [0x2650usize, 0x28e0, 0x2cf0] {
+        state.data[offset..offset + 8].copy_from_slice(&original_data[offset..offset + 8]);
+    }
     state.heap = [0; 0x4000];
 }
 

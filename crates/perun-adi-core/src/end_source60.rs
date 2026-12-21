@@ -47,9 +47,40 @@ pub fn canonicalize_source60_registers(state: &mut Source60State) {
     state.registers[15] = LIB_BASE + 0x44c20;
 }
 
-/// Canonicalize the entry heap measured by aggregate zero mutation: the
-/// heap does not affect the output and is zeroed.
+pub const DATA_ADDRESS: u64 = 0x7ffff77fb000;
+
+/// Canonicalize the entry memory measured by aggregate zero mutations
+/// and read-before-write: the heap is not read and is zeroed; the frame
+/// (0x500 bytes) is reduced to its 48 read-before-write bytes — pointer
+/// qwords at `0x290/0x2a8/0x2d8/0x498` derived from layout, the range at
+/// `0x4b8..0x4c8` preserved; RW is reduced to the dword at `0x4084`,
+/// the derived qword at `0x4108` (`DATA+0x4080`) and the dword at
+/// `0x4158`. Source is preserved.
 pub fn canonicalize_source60_memory(state: &mut Source60State) {
+    let original_frame = state.frame.clone();
+    let original_data = state.data;
+    state.frame = vec![0; state.frame.len()];
+    for (lo, hi) in [
+        (0x290usize, 0x298usize),
+        (0x2a8, 0x2b0),
+        (0x2d8, 0x2e0),
+        (0x498, 0x4a0),
+        (0x4b8, 0x4c8),
+    ] {
+        state.frame[lo..hi].copy_from_slice(&original_frame[lo..hi]);
+    }
+    for (offset, value) in [
+        (0x290usize, DATA_ADDRESS + 0x4158),
+        (0x2a8, DATA_ADDRESS + 0x4108),
+        (0x2d8, LIB_BASE + 0x14150),
+        (0x498, LIB_BASE + 0xcde74),
+    ] {
+        state.frame[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    state.data = [0; 0x5000];
+    state.data[0x4084..0x4088].copy_from_slice(&original_data[0x4084..0x4088]);
+    state.data[0x4108..0x4110].copy_from_slice(&(DATA_ADDRESS + 0x4080).to_le_bytes());
+    state.data[0x4158..0x415c].copy_from_slice(&original_data[0x4158..0x415c]);
     state.heap = [0; 0x4000];
 }
 

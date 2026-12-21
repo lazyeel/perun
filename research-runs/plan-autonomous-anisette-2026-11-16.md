@@ -1338,3 +1338,14 @@ qword at `0x380` is derived as the source/tail address; the remaining
 range bytes are preserved scalars. `canonicalize_source32b_memory`
 zeroes heap/RW and the frame rest; both End bundle and cold gates still
 pass on **2/2 lineages**.
+
+---
+
+## 72. Source32c/source60 frame/RW narrowed to exact RBW — 2026-12-20
+
+Read-before-write over the exact Start source32c passes gives 164 frame
+bytes in 7 ranges and three RW qwords; over the source60 segment, 48
+frame bytes and the shared RW dword/qword/dword. Heap is unread in
+both. The memory canonicalizations preserve those subsets (deriving
+HIGH/LIB/DATA pointer qwords in the frame) and the cold gate still
+passes with **276/276 CPIM bytes**.
