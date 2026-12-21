@@ -12,8 +12,8 @@ use perun_adi_core::end_source32b::{
     Source32bState, SOURCE32B_INPUT_LEN, SOURCE32B_LEN,
 };
 use perun_adi_core::end_source32c::{
-    canonicalize_source32c_registers, transform_source32c, Source32cState, SOURCE32C_INPUT_LEN,
-    SOURCE32C_LEN,
+    canonicalize_end_source32c_memory, canonicalize_source32c_registers, transform_source32c,
+    Source32cState, SOURCE32C_INPUT_LEN, SOURCE32C_LEN,
 };
 use std::path::{Path, PathBuf};
 
@@ -169,6 +169,7 @@ fn source32c_matches_and_chains_after_b_on_two_states() {
             "{case}: source-32b output is not the source-32c input"
         );
         canonicalize_source32c_registers(&mut state_c);
+        canonicalize_end_source32c_memory(&mut state_c);
         let actual_c = transform_source32c(&mut state_c);
         assert!(
             mismatches(&actual_c, &expected_c) == 0,

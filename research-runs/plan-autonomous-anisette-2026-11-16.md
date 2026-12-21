@@ -1349,3 +1349,13 @@ frame bytes and the shared RW dword/qword/dword. Heap is unread in
 both. The memory canonicalizations preserve those subsets (deriving
 HIGH/LIB/DATA pointer qwords in the frame) and the cold gate still
 passes with **276/276 CPIM bytes**.
+
+---
+
+## 73. End source32c frame/RW narrowed to exact RBW — 2026-12-20
+
+Read-before-write over the exact End source32c segment gives 172 frame
+bytes in 14 ranges and four RW qwords; heap reads exist but are
+preserved whole. `canonicalize_end_source32c_memory` preserves those
+subsets (deriving eleven layout pointer qwords) and the End bundle gate
+still passes on **2/2 states**.
