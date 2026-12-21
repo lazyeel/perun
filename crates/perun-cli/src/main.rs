@@ -271,7 +271,16 @@ fn adi_android_login(
         }
     };
     let mut code = auth_code.trim().to_string();
-    match client.login(email, password, &mut code) {
+    let outcome = client.login(email, password, &mut code);
+    // Persist a Store profile adopted during login (including an
+    // AMD-Action::SP first-boot provisioning) regardless of the account
+    // verdict, so the next run reuses the same device identity.
+    if let Some(state) = client.store_state()
+        && let Err(e) = paths.save_store_state(state)
+    {
+        eprintln!("warning: save Store state: {e}");
+    }
+    match outcome {
         Ok(outcome) if outcome.two_factor_required => {
             eprintln!("2FA code required; rerun with --auth-code");
             1
@@ -281,11 +290,6 @@ fn adi_android_login(
             1
         }
         Ok(outcome) => {
-            if let Some(state) = client.store_state()
-                && let Err(e) = paths.save_store_state(state)
-            {
-                eprintln!("warning: save Store state: {e}");
-            }
             if let Err(e) = paths.save_session(&outcome.session) {
                 eprintln!("error: {e}");
                 return 1;

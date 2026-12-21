@@ -1345,6 +1345,14 @@ impl AndroidStoreClient {
             let response = self
                 .http
                 .send("POST", &url, &headers, Some(body_bytes))?;
+            if std::env::var_os("PERUN_ANDROID_HTTP_DEBUG").is_some() {
+                eprintln!(
+                    "[android] POST {url} status={} amd-action={:?} body_len={}",
+                    response.status,
+                    response.header("x-apple-amd-action"),
+                    response.body.len()
+                );
+            }
             // Update cookies from response.
             let cookie_headers: Vec<(String, String)> = response
                 .headers
