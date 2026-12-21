@@ -209,8 +209,30 @@ fn host_call(vm: &mut Vm, target: u64, ret: u64, epoch: u64) -> Result<(), VmErr
 
 /// Execute the warm path with semantic ABI calls and return its OTP buffer.
 pub fn run_otp(program: Program, bundle: &CaseBundle, epoch: u64) -> Result<Vec<u8>, VmError> {
-    let (otp, _) = run_otp_impl(program, bundle, epoch, false)?;
+    let (otp, _, _) = run_otp_impl(program, bundle, epoch, false)?;
     Ok(otp)
+}
+
+/// Address of the 60-byte MID output buffer returned by the allocator
+/// host call during warm execution (fixed by the Android oracle on both
+/// measured lineages).
+pub const MID_ADDRESS: u64 = 0x7ffff780e900;
+/// Length of the MID (`X-Apple-I-MD-M`) value.
+pub const MID_LEN: usize = 60;
+
+/// Execute the warm path and return `(mid, otp)`: the 60-byte machine
+/// information written to [`MID_ADDRESS`] and the 28-byte OTP buffer.
+pub fn run_otp_headers(
+    program: Program,
+    bundle: &CaseBundle,
+    epoch: u64,
+) -> Result<(Vec<u8>, Vec<u8>), VmError> {
+    let (otp, _, vm) = run_otp_impl(program, bundle, epoch, false)?;
+    let mut mid = vec![0u8; MID_LEN];
+    vm.mem
+        .read_bytes(MID_ADDRESS, &mut mid)
+        .map_err(|addr| VmError::Read { addr, len: MID_LEN })?;
+    Ok((mid, otp))
 }
 
 /// Execute the same warm path and return the exact byte-address read set.
@@ -220,16 +242,18 @@ pub fn run_otp_read_set(
     bundle: &CaseBundle,
     epoch: u64,
 ) -> Result<(Vec<u8>, BTreeSet<u64>), VmError> {
-    let (otp, reads) = run_otp_impl(program, bundle, epoch, true)?;
+    let (otp, reads, _) = run_otp_impl(program, bundle, epoch, true)?;
     Ok((otp, reads.expect("read tracking was enabled")))
 }
+
+type OtpImplOutput = (Vec<u8>, Option<BTreeSet<u64>>, warmvm::Vm);
 
 fn run_otp_impl(
     program: Program,
     bundle: &CaseBundle,
     epoch: u64,
     track_reads: bool,
-) -> Result<(Vec<u8>, Option<BTreeSet<u64>>), VmError> {
+) -> Result<OtpImplOutput, VmError> {
     let mut vm = warmvm::prepare(bundle, program);
     if track_reads {
         vm.mem.enable_read_tracking();
@@ -263,5 +287,5 @@ fn run_otp_impl(
     }
     let output = warmvm::otp(&vm, bundle)?;
     let reads = vm.mem.read_log().map(|log| log.borrow().clone());
-    Ok((output, reads))
+    Ok((output, reads, vm))
 }

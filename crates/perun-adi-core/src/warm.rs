@@ -96,6 +96,44 @@ impl WarmState {
     }
 }
 
+/// Base64-encode bytes with the standard alphabet (no new dependency).
+pub fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Format the two Anisette token headers from a MID/OTP pair:
+/// `X-Apple-I-MD` carries the 28-byte OTP and `X-Apple-I-MD-M` carries
+/// the 60-byte MID, matching the Android oracle's printed headers.
+pub fn anisette_header_lines(mid: &[u8], otp: &[u8]) -> String {
+    format!(
+        "X-Apple-I-MD: {}\nX-Apple-I-MD-M: {}\n",
+        base64_encode(otp),
+        base64_encode(mid)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +157,21 @@ mod tests {
             }
         }
         assert!(bundle.xmm.iter().all(|value| *value == [0; 16]));
+    }
+
+    #[test]
+    fn base64_matches_known_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn header_lines_put_otp_in_md_and_mid_in_mdm() {
+        let lines = anisette_header_lines(&[1, 2, 3], &[4, 5]);
+        assert_eq!(lines, "X-Apple-I-MD: BAU=\nX-Apple-I-MD-M: AQID\n");
     }
 }

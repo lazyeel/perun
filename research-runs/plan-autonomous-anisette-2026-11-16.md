@@ -1392,3 +1392,20 @@ and zeroes the rest of the heap; the End bundle gate still passes.
 `canonicalize_source60_memory` (frame/RW RBW subsets derived earlier
 from the cold segment) also reproduces the independent End source60
 bundle gate on **2/2 states**.
+
+---
+
+## 77. Warm headers minted in pure Rust; live probes — 2026-12-21
+
+`otp::run_otp_headers` returns the 60-byte MID (read from the
+allocator-returned buffer at `0x7ffff780e900`, located by post-run
+search against the Android console oracle and confirmed on both
+tb-end lineages) together with the 28-byte OTP. `warm::anisette_header_lines`
+formats both tokens, and the `warm_headers` bin mints them from a lift
+case or a sealed PERUNST record at any epoch (`--now` supported),
+writing a 0600 file. Live probes from this host: lookup returns 200
+with LU headers (404 without), startMachineProvisioning returns
+`ec=0` with a 347-byte SPIM (LU-only; MD is not consulted there), and
+GsAuth2 SRP-init probes answer 501 identically with no/garbage/real MD
+headers, so they are inconclusive without credentials. Details are in
+`research-runs/warm-headers-live-shot-2026-12-21.md`.
