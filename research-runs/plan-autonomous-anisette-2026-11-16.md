@@ -1441,3 +1441,23 @@ generation at the same epoch matches the oracle byte-for-byte
 (MID and OTP, verified against both console headers and
 `cap/mid.bin`/`cap/otp.bin`), closing fresh-epoch parity beyond the
 captured lift epochs.
+
+---
+
+## 80. GsService2 calibration on fresh Android state — 2026-12-21
+
+A fresh Android-claim provisioning (new random identity, Pixel/Android
+claim, gsd/gsa pinned via ADI_RESOLVE, `--trace-norec`) completed with
+RINFO 84215040 and internally consistent MID/OTP. Edge fuzzing with an
+empty plist (Connection: close, text/xml) maps the front door: every
+Android spelling and the legacy Xcode string get HTML 503; Linux/AOSP
+spellings get 403; no client-info gets 403; `AuthKitWin/7.3` and
+`Mac OS X;` pass (200). On full `o=init` with complete cpd/HTTP fields
+(LU, Client-Info in both, Legacy-Device-Id, RINFO): Android claim is
+edge-blocked 503; Mac claim returns -22410 with both the valid MID/OTP
+and a random 88-byte garbage pair; fully random anisette returns
+-29004/hsc=433 (Anisette Reprovision Required); parser differential is
+rejected as -80044. The public -20970 vs -80045 split was not
+reproduced from this host. `gsd.apple.com` answers 403 to both known
+A-records with the Android claim. Android Store/Music routing and the
+native Windows/macOS ADI routes remain documented fallbacks.
