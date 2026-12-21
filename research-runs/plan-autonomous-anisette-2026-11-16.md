@@ -1315,3 +1315,15 @@ source32a/b/c and source60 outputs, and RW is additionally inert for
 source32b. The corresponding `canonicalize_*_memory` functions zero
 those classes in the cold chain; the full gate still reports
 `generated independent inputs=8` with **276/276 CPIM bytes**.
+
+---
+
+## 70. Source32a frame/RW narrowed to exact RBW — 2026-12-20
+
+Read-before-write over the exact source32a segment (End traces matched
+to both corpora) gives only 16 frame bytes (qwords at `0x4c0` preserved
+and `0x4428` derived as SOURCE) and 40 RW bytes (three preserved
+qwords, one derived `DATA+0x4080` qword, two preserved dwords); heap is
+unread and source bytes `1..32` are read. `canonicalize_source32a_memory`
+now zeroes the rest; both the End bundle gate and the cold gate still
+pass on **2/2 lineages**.

@@ -4,8 +4,8 @@
 //! Private differential gates for the two linked 32-byte End source stages.
 
 use perun_adi_core::end_source32a::{
-    canonicalize_source32a_registers, transform_source32a, Source32aState, SOURCE32A_INPUT_LEN,
-    SOURCE32A_LEN,
+    canonicalize_source32a_memory, canonicalize_source32a_registers, transform_source32a,
+    Source32aState, SOURCE32A_INPUT_LEN, SOURCE32A_LEN,
 };
 use perun_adi_core::end_source32b::{
     canonicalize_source32b_registers, transform_source32b, Source32bState, SOURCE32B_INPUT_LEN,
@@ -117,6 +117,7 @@ fn source32_stages_match_and_chain_on_two_states() {
     for case in ["case1", "case2"] {
         let (mut state_a, expected_a) = load_a(&root_a.join(format!("{case}.bin")));
         canonicalize_source32a_registers(&mut state_a);
+        canonicalize_source32a_memory(&mut state_a);
         let actual_a = transform_source32a(&mut state_a);
         assert!(
             mismatches(&actual_a, &expected_a) == 0,

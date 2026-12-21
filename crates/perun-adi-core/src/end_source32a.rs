@@ -39,9 +39,29 @@ pub fn canonicalize_source32a_registers(state: &mut Source32aState) {
     state.registers[15] = LIB_BASE + 0x7fd0;
 }
 
-/// Canonicalize the entry heap measured by aggregate zero mutation: the
-/// heap does not affect the output and is zeroed.
+pub const SOURCE_ADDRESS: u64 = 0x7ffff780f2a4;
+pub const DATA_ADDRESS: u64 = 0x7ffff77fb000;
+
+/// Canonicalize the entry memory measured by aggregate zero mutations
+/// and read-before-write: the heap is not read and is zeroed; the frame
+/// is reduced to its two read-before-write qwords (at `0x4c0` preserved,
+/// at `0x4428` derived as `SOURCE_ADDRESS`); RW is reduced to the
+/// qwords at `0x2228/0x2248/0x2710` (preserved), `0x4108` (derived as
+/// `DATA+0x4080`) and dwords at `0x4084/0x4158`. Source is preserved.
 pub fn canonicalize_source32a_memory(state: &mut Source32aState) {
+    let original_frame = state.frame.clone();
+    let original_data = state.data;
+    state.frame = vec![0; state.frame.len()];
+    state.frame[0x4c0..0x4c8].copy_from_slice(&original_frame[0x4c0..0x4c8]);
+    state.frame[0x4428..0x4430].copy_from_slice(&SOURCE_ADDRESS.to_le_bytes());
+    state.data = [0; 0x5000];
+    for offset in [0x2228usize, 0x2248, 0x2710] {
+        state.data[offset..offset + 8].copy_from_slice(&original_data[offset..offset + 8]);
+    }
+    state.data[0x4108..0x4110].copy_from_slice(&(DATA_ADDRESS + 0x4080).to_le_bytes());
+    for offset in [0x4084usize, 0x4158] {
+        state.data[offset..offset + 4].copy_from_slice(&original_data[offset..offset + 4]);
+    }
     state.heap = [0; 0x4000];
 }
 
