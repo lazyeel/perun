@@ -33,9 +33,26 @@ pub fn canonicalize_source32b_registers(state: &mut Source32bState) {
     state.registers[14] = r14;
 }
 
-/// Canonicalize the entry memory measured by aggregate zero mutations:
-/// heap and relocated RW do not affect the output and are zeroed.
+pub const SOURCE_ADDRESS: u64 = 0x7ffff78a22a4;
+
+/// Canonicalize the entry memory measured by aggregate zero mutations
+/// and read-before-write: heap and relocated RW are not read and are
+/// zeroed; the frame is reduced to its 44 read-before-write bytes (the
+/// qword at `0x380` is derived as `SOURCE_ADDRESS`, the rest preserved).
 pub fn canonicalize_source32b_memory(state: &mut Source32bState) {
+    let original = state.frame.clone();
+    state.frame = vec![0; state.frame.len()];
+    for (lo, hi) in [
+        (0x380usize, 0x388usize),
+        (0x428, 0x42c),
+        (0x488, 0x48c),
+        (0x490, 0x498),
+        (0x4a8, 0x4b0),
+        (0x4c8, 0x4d4),
+    ] {
+        state.frame[lo..hi].copy_from_slice(&original[lo..hi]);
+    }
+    state.frame[0x380..0x388].copy_from_slice(&SOURCE_ADDRESS.to_le_bytes());
     state.heap = [0; 0x4000];
     state.data = [0; 0x5000];
 }

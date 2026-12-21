@@ -8,8 +8,8 @@ use perun_adi_core::end_source32a::{
     Source32aState, SOURCE32A_INPUT_LEN, SOURCE32A_LEN,
 };
 use perun_adi_core::end_source32b::{
-    canonicalize_source32b_registers, transform_source32b, Source32bState, SOURCE32B_INPUT_LEN,
-    SOURCE32B_LEN,
+    canonicalize_source32b_memory, canonicalize_source32b_registers, transform_source32b,
+    Source32bState, SOURCE32B_INPUT_LEN, SOURCE32B_LEN,
 };
 use perun_adi_core::end_source32c::{
     canonicalize_source32c_registers, transform_source32c, Source32cState, SOURCE32C_INPUT_LEN,
@@ -130,6 +130,7 @@ fn source32_stages_match_and_chain_on_two_states() {
             "{case}: source-32a output is not the source-32b input"
         );
         canonicalize_source32b_registers(&mut state_b);
+        canonicalize_source32b_memory(&mut state_b);
         let actual_b = transform_source32b(&mut state_b);
         assert!(
             mismatches(&actual_b, &expected_b) == 0,

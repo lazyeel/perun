@@ -1327,3 +1327,14 @@ qwords, one derived `DATA+0x4080` qword, two preserved dwords); heap is
 unread and source bytes `1..32` are read. `canonicalize_source32a_memory`
 now zeroes the rest; both the End bundle gate and the cold gate still
 pass on **2/2 lineages**.
+
+---
+
+## 71. Source32b frame narrowed to exact RBW — 2026-12-20
+
+Read-before-write over the exact source32b segment gives 44 frame bytes
+in six ranges, no heap/RW reads, and source bytes `1..32`. The frame
+qword at `0x380` is derived as the source/tail address; the remaining
+range bytes are preserved scalars. `canonicalize_source32b_memory`
+zeroes heap/RW and the frame rest; both End bundle and cold gates still
+pass on **2/2 lineages**.
