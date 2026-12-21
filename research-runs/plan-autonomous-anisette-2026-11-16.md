@@ -1272,3 +1272,14 @@ gives 196 frame bytes in 11 ranges, no heap reads, and one RW qword at
 `0x2c68`. `canonicalize_tag_round_memory` preserves those ranges
 (deriving the frame qword at `0x280` as `HIGH+0x1500`) and zeroes the
 rest of frame/RW/heap; the gate still matches on **2/2 lineages**.
+
+---
+
+## 66. Middle/tagfinal inert memory classes zeroed — 2026-12-20
+
+Aggregate zero mutations show middle0/middle1/middle2 tag outputs depend
+only on the initial 16-byte tag (frame/heap/RW/XMM inert), middle3 also
+needs frame/RW (heap/XMM inert), and tagfinal needs frame/RW (heap and
+initial source/tail inert). The corresponding `canonicalize_*_memory`
+functions zero the inert classes; canonical runs still match on
+**2/2 lineages**.

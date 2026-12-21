@@ -34,6 +34,16 @@ pub fn canonicalize_tag_middle2_registers(state: &mut TagMiddle2State) {
     state.registers[14] = r14;
 }
 
+/// Canonicalize the entry memory measured by aggregate zero mutations:
+/// frame, heap, RW and XMM do not affect the tag output and are zeroed;
+/// the 16-byte tag is preserved.
+pub fn canonicalize_tag_middle2_memory(state: &mut TagMiddle2State) {
+    state.frame = vec![0; state.frame.len()];
+    state.heap = [0; 0x4000];
+    state.data = [0; 0x5000];
+    state.xmm = [[0; 16]; 16];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

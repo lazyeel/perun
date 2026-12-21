@@ -45,6 +45,15 @@ pub fn canonicalize_tagfinal_registers(state: &mut TagFinalState) {
     state.registers[15] = r15;
 }
 
+/// Canonicalize the entry memory measured by aggregate zero mutations:
+/// heap and the initial source/tail bytes do not affect the output and
+/// are zeroed; frame and RW are preserved.
+pub fn canonicalize_tagfinal_memory(state: &mut TagFinalState) {
+    state.heap = [0; 0x4000];
+    state.source = [0; TAGFINAL_LEN];
+    state.tail = [0; TAGFINAL_LEN];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

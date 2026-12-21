@@ -4,7 +4,8 @@
 //! Private differential gate for the final 16-byte End tag serializer.
 
 use perun_adi_core::end_tagfinal::{
-    canonicalize_tagfinal_registers, transform_tagfinal, TagFinalState, TAGFINAL_LEN,
+    canonicalize_tagfinal_memory, canonicalize_tagfinal_registers, transform_tagfinal,
+    TagFinalState, TAGFINAL_LEN,
 };
 use std::path::{Path, PathBuf};
 
@@ -51,6 +52,7 @@ fn tagfinal_matches_two_independent_native_states() {
     for case in ["case1", "case2"] {
         let (mut state, expected) = load(&root.join(format!("{case}.bin")));
         canonicalize_tagfinal_registers(&mut state);
+        canonicalize_tagfinal_memory(&mut state);
         let actual = transform_tagfinal(&mut state);
         assert!(actual == expected, "{case}: final tag serializer diverged");
         assert!(state.tail == expected, "{case}: final tag state output");
@@ -70,6 +72,32 @@ fn tagfinal_matches_two_independent_native_states() {
                     Err(_) => "panic",
                 };
                 eprintln!("{case}/tagfinal: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
+
+        if std::env::var_os("PERUN_END_TAGFINAL_MEMORY_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for class in ["frame", "heap", "data", "source", "tail"] {
+                let (mut probe, probe_expected) = load(&root.join(format!("{case}.bin")));
+                canonicalize_tagfinal_registers(&mut probe);
+                match class {
+                    "frame" => probe.frame = vec![0; probe.frame.len()],
+                    "heap" => probe.heap = [0; HEAP_LEN],
+                    "data" => probe.data = [0; DATA_LEN],
+                    "source" => probe.source = [0; TAGFINAL_LEN],
+                    _ => probe.tail = [0; TAGFINAL_LEN],
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_tagfinal(&mut probe)
+                }));
+                let outcome = match result {
+                    Ok(generated) if generated == probe_expected => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/tagfinal: zero {class} -> {outcome}");
             }
             std::panic::set_hook(previous_hook);
         }

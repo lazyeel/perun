@@ -22,6 +22,14 @@ pub fn canonicalize_tag_middle3_registers(state: &mut TagMiddle3State) {
     state.registers[6] = rbp;
 }
 
+/// Canonicalize the entry memory measured by aggregate zero mutations:
+/// heap and XMM do not affect the tag output and are zeroed; frame, RW
+/// and tag are preserved.
+pub fn canonicalize_tag_middle3_memory(state: &mut TagMiddle3State) {
+    state.heap = [0; 0x4000];
+    state.xmm = [[0; 16]; 16];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

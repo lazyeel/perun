@@ -4,7 +4,8 @@
 //! Private full-state differential gate for the first middle-tag stage.
 
 use perun_adi_core::end_tag_middle0::{
-    canonicalize_tag_middle0_registers, transform_tag_middle0, TagMiddle0State,
+    canonicalize_tag_middle0_memory, canonicalize_tag_middle0_registers, transform_tag_middle0,
+    TagMiddle0State,
 };
 use perun_adi_core::end_tag_round::{transform_tag_round, TagRoundState, TAG_ROUND_OUTPUT_LEN};
 use std::path::{Path, PathBuf};
@@ -127,6 +128,14 @@ fn middle0_matches_two_complete_native_checkpoint_states() {
             canonical.tag == canonical_expected.tag && canonical.frame == canonical_expected.frame,
             "{case}: canonical GP tag/frame diverged"
         );
+        let (mut canonical, canonical_expected) = load(&root.join(format!("{case}.bin")));
+        canonicalize_tag_middle0_registers(&mut canonical);
+        canonicalize_tag_middle0_memory(&mut canonical);
+        transform_tag_middle0(&mut canonical);
+        assert!(
+            canonical.tag == canonical_expected.tag,
+            "{case}: canonical GP/memory tag diverged"
+        );
 
         if std::env::var_os("PERUN_END_TAG_MIDDLE0_GP_CENSUS").is_some() {
             let previous_hook = std::panic::take_hook();
@@ -150,6 +159,33 @@ fn middle0_matches_two_complete_native_checkpoint_states() {
                     Err(_) => "panic",
                 };
                 eprintln!("{case}/middle0: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
+
+        if std::env::var_os("PERUN_END_TAG_MIDDLE0_MEMORY_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for class in ["frame", "heap", "data", "xmm", "tag"] {
+                let (mut probe, probe_expected) = load(&root.join(format!("{case}.bin")));
+                canonicalize_tag_middle0_registers(&mut probe);
+                match class {
+                    "frame" => probe.frame = vec![0; probe.frame.len()],
+                    "heap" => probe.heap = [0; HEAP_LEN],
+                    "data" => probe.data = [0; DATA_LEN],
+                    "xmm" => probe.xmm = [[0; 16]; 16],
+                    _ => probe.tag = [0; 16],
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_tag_middle0(&mut probe);
+                    probe.tag
+                }));
+                let outcome = match result {
+                    Ok(tag) if tag == probe_expected.tag => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/middle0: zero {class} -> {outcome}");
             }
             std::panic::set_hook(previous_hook);
         }

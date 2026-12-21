@@ -6,10 +6,12 @@
 use perun_adi_core::end_tag_middle0::{transform_tag_middle0, TagMiddle0State};
 use perun_adi_core::end_tag_middle1::{transform_tag_middle1, TagMiddle1State};
 use perun_adi_core::end_tag_middle2::{
-    canonicalize_tag_middle2_registers, transform_tag_middle2, TagMiddle2State,
+    canonicalize_tag_middle2_memory, canonicalize_tag_middle2_registers, transform_tag_middle2,
+    TagMiddle2State,
 };
 use perun_adi_core::end_tag_middle3::{
-    canonicalize_tag_middle3_registers, transform_tag_middle3, TagMiddle3State,
+    canonicalize_tag_middle3_memory, canonicalize_tag_middle3_registers, transform_tag_middle3,
+    TagMiddle3State,
 };
 use perun_adi_core::end_tag_round::{transform_tag_round, TagRoundState, TAG_ROUND_OUTPUT_LEN};
 use perun_adi_core::end_tagfinal::{transform_tagfinal, TagFinalState};
@@ -155,6 +157,15 @@ fn middle2_matches_two_complete_native_checkpoint_states() {
             canonical.tag == canonical_expected.tag && canonical.frame == canonical_expected.frame,
             "{case}: canonical GP tag/frame diverged"
         );
+        let (mut canonical, canonical_expected) =
+            load_pair!(TagMiddle2State, root.join(format!("{case}.bin")));
+        canonicalize_tag_middle2_registers(&mut canonical);
+        canonicalize_tag_middle2_memory(&mut canonical);
+        transform_tag_middle2(&mut canonical);
+        assert!(
+            canonical.tag == canonical_expected.tag,
+            "{case}: canonical GP/memory tag diverged"
+        );
 
         if std::env::var_os("PERUN_END_TAG_MIDDLE2_GP_CENSUS").is_some() {
             let previous_hook = std::panic::take_hook();
@@ -182,6 +193,34 @@ fn middle2_matches_two_complete_native_checkpoint_states() {
             }
             std::panic::set_hook(previous_hook);
         }
+
+        if std::env::var_os("PERUN_END_TAG_MIDDLE2_MEMORY_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for class in ["frame", "heap", "data", "xmm", "tag"] {
+                let (mut probe, probe_expected) =
+                    load_pair!(TagMiddle2State, root.join(format!("{case}.bin")));
+                canonicalize_tag_middle2_registers(&mut probe);
+                match class {
+                    "frame" => probe.frame = vec![0; probe.frame.len()],
+                    "heap" => probe.heap = [0; HEAP_LEN],
+                    "data" => probe.data = [0; DATA_LEN],
+                    "xmm" => probe.xmm = [[0; 16]; 16],
+                    _ => probe.tag = [0; 16],
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_tag_middle2(&mut probe);
+                    probe.tag
+                }));
+                let outcome = match result {
+                    Ok(tag) if tag == probe_expected.tag => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/middle2: zero {class} -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
     }
     eprintln!("independent End middle-2: 2 complete checkpoint states matched");
 }
@@ -204,6 +243,15 @@ fn middle3_matches_two_complete_native_checkpoint_states() {
         assert!(
             canonical.tag == canonical_expected.tag && canonical.frame == canonical_expected.frame,
             "{case}: canonical GP tag/frame diverged"
+        );
+        let (mut canonical, canonical_expected) =
+            load_pair!(TagMiddle3State, root.join(format!("{case}.bin")));
+        canonicalize_tag_middle3_registers(&mut canonical);
+        canonicalize_tag_middle3_memory(&mut canonical);
+        transform_tag_middle3(&mut canonical);
+        assert!(
+            canonical.tag == canonical_expected.tag,
+            "{case}: canonical GP/memory tag diverged"
         );
 
         if std::env::var_os("PERUN_END_TAG_MIDDLE3_GP_CENSUS").is_some() {
@@ -229,6 +277,34 @@ fn middle3_matches_two_complete_native_checkpoint_states() {
                     Err(_) => "panic",
                 };
                 eprintln!("{case}/middle3: zero GP[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
+
+        if std::env::var_os("PERUN_END_TAG_MIDDLE3_MEMORY_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for class in ["frame", "heap", "data", "xmm", "tag"] {
+                let (mut probe, probe_expected) =
+                    load_pair!(TagMiddle3State, root.join(format!("{case}.bin")));
+                canonicalize_tag_middle3_registers(&mut probe);
+                match class {
+                    "frame" => probe.frame = vec![0; probe.frame.len()],
+                    "heap" => probe.heap = [0; HEAP_LEN],
+                    "data" => probe.data = [0; DATA_LEN],
+                    "xmm" => probe.xmm = [[0; 16]; 16],
+                    _ => probe.tag = [0; 16],
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_tag_middle3(&mut probe);
+                    probe.tag
+                }));
+                let outcome = match result {
+                    Ok(tag) if tag == probe_expected.tag => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/middle3: zero {class} -> {outcome}");
             }
             std::panic::set_hook(previous_hook);
         }
