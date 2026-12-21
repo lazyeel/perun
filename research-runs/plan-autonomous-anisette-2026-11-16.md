@@ -1409,3 +1409,35 @@ with LU headers (404 without), startMachineProvisioning returns
 GsAuth2 SRP-init probes answer 501 identically with no/garbage/real MD
 headers, so they are inconclusive without credentials. Details are in
 `research-runs/warm-headers-live-shot-2026-12-21.md`.
+
+---
+
+## 78. GsService2 live matrix executed; MID address dehardcoded — 2026-12-21
+
+The four-variant GsService2 SRP-init matrix was sent with
+apple-crates-exact request shape (plistlib body, SRP NG_2048 A2k,
+cpd/HTTP MD headers, fresh Rust-generated pair): the tb-end1
+provisioning client-info is edge-blocked (503 on all variants), while a
+foreign Mac17,16 client-info reaches the application (200) — no-MD
+still 503, garbage MD and Rust-generated MD both `ec=-22410` for a
+nonexistent account, i.e. init does not expose cryptographic MD
+verification without an existing account. Public Nov 2026 data points
+(anisette-v3-server #61) show Android-ADI tokens rejected with `-80045`
+even where ours reaches account-stage errors, consistent with Apple's
+post-October-2026 provenance policy rather than a generation defect
+(our MID matches the Android oracle byte-for-byte). `run_otp_headers`
+now derives the MID buffer address from the allocator ABI site instead
+of a hardcoded constant. Details are in
+`research-runs/warm-headers-live-shot-2026-12-21.md`.
+
+---
+
+## 79. Fresh-epoch Android oracle parity for Rust warm headers — 2026-12-21
+
+The offline Android oracle (`adi_freeze4` + `adi_native_offline`,
+tb-end1 spim/ptm/tk, fixed A5 RNG) run at epoch 1794997800 completed
+through ProvisioningEnd into the OTP phase. Rust `warm_headers`
+generation at the same epoch matches the oracle byte-for-byte
+(MID and OTP, verified against both console headers and
+`cap/mid.bin`/`cap/otp.bin`), closing fresh-epoch parity beyond the
+captured lift epochs.

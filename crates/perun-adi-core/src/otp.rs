@@ -213,24 +213,28 @@ pub fn run_otp(program: Program, bundle: &CaseBundle, epoch: u64) -> Result<Vec<
     Ok(otp)
 }
 
-/// Address of the 60-byte MID output buffer returned by the allocator
-/// host call during warm execution (fixed by the Android oracle on both
-/// measured lineages).
-pub const MID_ADDRESS: u64 = 0x7ffff780e900;
+/// Call site whose allocator result is the 60-byte MID output buffer
+/// (identified against the Android oracle on both measured lineages).
+const MID_ALLOC_SITE: u64 = 0x7ffff771d247;
 /// Length of the MID (`X-Apple-I-MD-M`) value.
 pub const MID_LEN: usize = 60;
 
 /// Execute the warm path and return `(mid, otp)`: the 60-byte machine
-/// information written to [`MID_ADDRESS`] and the 28-byte OTP buffer.
+/// information written to the allocation returned for
+/// [`MID_ALLOC_SITE`] and the 28-byte OTP buffer. The MID address is
+/// taken from the deterministic allocator ABI (`malloc_result`), not
+/// hardcoded in the headers path.
 pub fn run_otp_headers(
     program: Program,
     bundle: &CaseBundle,
     epoch: u64,
 ) -> Result<(Vec<u8>, Vec<u8>), VmError> {
     let (otp, _, vm) = run_otp_impl(program, bundle, epoch, false)?;
+    let mid_address = malloc_result(MID_ALLOC_SITE)
+        .ok_or(VmError::BadProgram("MID allocation site unmapped".into()))?;
     let mut mid = vec![0u8; MID_LEN];
     vm.mem
-        .read_bytes(MID_ADDRESS, &mut mid)
+        .read_bytes(mid_address, &mut mid)
         .map_err(|addr| VmError::Read { addr, len: MID_LEN })?;
     Ok((mid, otp))
 }

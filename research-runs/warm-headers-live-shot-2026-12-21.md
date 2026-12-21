@@ -38,6 +38,31 @@ the bundle-recorded OTP at its epoch (existing otp_corpus gate).
   variants. The endpoint does not accept this request form, so these
   probes are inconclusive about MD validation; no account credential
   was used or needed.
+- `POST GsService2` SRP-init matrix (apple-crates request shape:
+  plistlib body, SRP NG_2048 A2k, cpd with MD/MID/RINFO/device,
+  UA `akd/1.0), sent 2026-12-21:
+  - tb-end1 provisioning client-info (`MacBookPro13,2`/Xcode 3594):
+    HTTP 503 (generic Apple edge page) for every variant — that
+    client-info string is edge-blocked since late 2026.
+  - Foreign Mac17,16 client-info: no-MD → 503; garbage MD → HTTP 200,
+    `ec=-22410`; Rust-generated MD → HTTP 200, `ec=-22410` (identical).
+    So MD presence passes the edge gate, but init for a nonexistent
+    account returns the account-stage error before any cryptographic
+    MD verification is observable. Public reports (anisette-v3-server
+    issue #61, Nov 2026 data points) show Android-ADI tokens receiving
+    `-80045` at this gate with existing accounts, while Windows-ADI
+    tokens with AuthKitWin identity receive the normal account error;
+    reproducing that differential needs an existing account, which was
+    not used here.
+- Fresh-epoch oracle parity: the first two `adi_freeze` attempts timed
+  out (full-process single-stepping, then a session/RNG mismatch in the
+  offline harness). The third attempt used the offline oracle exactly
+  as in `tools/capture_end_matrix.sh` (`adi_freeze4` +
+  `adi_native_offline`, tb-end1 spim/ptm/tk inputs, fixed A5 RNG,
+  epoch 1794997800, trace limited to the End region) and completed
+  through the OTP phase. Rust generation at the same epoch matches the
+  oracle byte-for-byte: MID equals `cap/mid.bin` and OTP equals
+  `cap/otp.bin` (`mid_match=true`, `otp_match_at_epoch=true`).
 
 ## Remaining boundaries
 

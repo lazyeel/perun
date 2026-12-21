@@ -180,6 +180,35 @@ fn generated_direct_copy_seals_and_runs_otp_without_the_captured_field() {
 }
 
 #[test]
+fn sealed_warm_state_file_can_be_written_for_headers_bin() {
+    let Some(out_path) = std::env::var_os("PERUN_WARM_HEADERS_STATE_OUT").map(PathBuf::from) else {
+        eprintln!("PERUN_WARM_HEADERS_STATE_OUT unset -- skipping sealed-state writer");
+        return;
+    };
+    let Some(direct_root) = std::env::var_os("PERUN_WARM_DIRECT_DIR").map(PathBuf::from) else {
+        eprintln!("PERUN_WARM_DIRECT_DIR unset -- skipping sealed-state writer");
+        return;
+    };
+    let Some(lift) = std::env::var_os("PERUN_OTP_LIFT").map(PathBuf::from) else {
+        eprintln!("PERUN_OTP_LIFT unset -- skipping sealed-state writer");
+        return;
+    };
+    let target = CaseBundle::load(lift.join("case_tb-end1.bin").to_str().unwrap()).unwrap();
+    let warm = WarmState {
+        registers: target.gpr,
+        xmm: target.xmm,
+        direct_copy: generated_direct(direct_root),
+        source32: None,
+        auxiliary_a: None,
+        auxiliary_b: None,
+    };
+    let (_identifier, record) = record_with_warm_state("tb-end1", warm);
+    let sealed = state::seal(&record).unwrap();
+    std::fs::write(&out_path, sealed).unwrap();
+    eprintln!("sealed warm state written ({} bytes)", out_path.display());
+}
+
+#[test]
 fn debug_output_is_redacted() {
     let state = WarmState {
         registers: [0x1122334455667788; 16],
