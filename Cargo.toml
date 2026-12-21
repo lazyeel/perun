@@ -22,7 +22,6 @@ repository = "https://github.com/lazyeel/perun"
 [workspace.dependencies]
 perun-core = { path = "crates/perun-core" }
 perun-shims = { path = "crates/perun-shims" }
-perun-adi-bionic = { path = "crates/perun-adi-bionic" }
 perun-adi-win32 = { path = "crates/perun-adi-win32" }
 
 [profile.release]

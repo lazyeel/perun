@@ -484,7 +484,6 @@ version = "0.1.0"
 dependencies = [
  "bzip2",
  "libc",
- "perun-adi-bionic",
  "perun-adi-core",
  "perun-adi-win32",
  "perun-core",

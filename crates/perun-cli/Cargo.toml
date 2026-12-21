@@ -32,10 +32,9 @@ rep-bench = []
 [dependencies]
 perun-core = { workspace = true }
 perun-shims = { workspace = true }
-# The two Anisette lanes arrive as independent crates; the CLI is the only
-# thing that knows both, and it dispatches to them without either seeing the
-# other.
-perun-adi-bionic = { workspace = true }
+# The Android ADI lane is pure Rust (`perun-adi-core`); the Windows lane is
+# its separate research crate. The CLI dispatches to them without either
+# seeing the other.
 perun-adi-win32 = { workspace = true }
 perun-adi-core = { path = "../perun-adi-core" }
 libc = "0.2"
