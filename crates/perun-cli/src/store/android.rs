@@ -1326,10 +1326,23 @@ impl AndroidStoreClient {
         password: &str,
         code: &mut String,
     ) -> Result<LoginOutcome, AndroidError> {
-        let mut url = std::env::var("PERUN_ANDROID_AUTH_URL")
+        let initial_url = std::env::var("PERUN_ANDROID_AUTH_URL")
             .ok()
             .filter(|value| value.starts_with("https://"))
             .unwrap_or_else(|| self.bag.authenticate_account.clone());
+        // Fallback chain between the two Android native auth spellings: if
+        // Apple retires or reshapes one path, retry on the other.
+        let alternate_url = if initial_url.ends_with("/auth/v1/native/fast") {
+            initial_url
+                .strip_suffix("/fast")
+                .map(str::to_string)
+        } else if initial_url.ends_with("/auth/v1/native") {
+            Some(format!("{initial_url}/fast"))
+        } else {
+            None
+        };
+        let mut url = initial_url.clone();
+        let mut tried_alternate = false;
         let mut redirects = 0u32;
         let mut retried = false;
         // Provision the SAP session lazily on the first request.
@@ -1416,6 +1429,14 @@ impl AndroidStoreClient {
                 continue;
             }
             if response.status != 200 {
+                if matches!(response.status, 400 | 404 | 405)
+                    && !tried_alternate
+                    && let Some(alternate) = &alternate_url
+                {
+                    tried_alternate = true;
+                    url = alternate.clone();
+                    continue;
+                }
                 return Err(AndroidError::Http(format!(
                     "authenticate HTTP {}",
                     response.status
