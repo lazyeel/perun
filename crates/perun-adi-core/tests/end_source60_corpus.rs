@@ -4,8 +4,8 @@
 //! Private differential gate for the independent 60-byte End source stage.
 
 use perun_adi_core::end_source60::{
-    canonicalize_source60_registers, transform_source60, Source60State, SOURCE60_INPUT_LEN,
-    SOURCE60_LEN,
+    canonicalize_source60_memory, canonicalize_source60_registers, transform_source60,
+    Source60State, SOURCE60_INPUT_LEN, SOURCE60_LEN,
 };
 use std::path::PathBuf;
 
@@ -53,6 +53,7 @@ fn source60_matches_two_independent_native_states() {
     for case in ["case1", "case2"] {
         let (mut state, expected) = load(root.join(format!("{case}.bin")));
         canonicalize_source60_registers(&mut state);
+        canonicalize_source60_memory(&mut state);
         let actual = transform_source60(&mut state);
         let mismatches = actual
             .iter()

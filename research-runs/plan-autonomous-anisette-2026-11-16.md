@@ -1359,3 +1359,11 @@ bytes in 14 ranges and four RW qwords; heap reads exist but are
 preserved whole. `canonicalize_end_source32c_memory` preserves those
 subsets (deriving eleven layout pointer qwords) and the End bundle gate
 still passes on **2/2 states**.
+
+---
+
+## 74. Source60 memory ABI also passes the End bundle — 2026-12-20
+
+`canonicalize_source60_memory` (frame/RW RBW subsets derived earlier
+from the cold segment) also reproduces the independent End source60
+bundle gate on **2/2 states**.
