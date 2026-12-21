@@ -29,6 +29,25 @@ pub fn canonicalize_final4_registers(state: &mut Final4State) {
     state.registers[13] = rbp.wrapping_sub(0x43d0);
 }
 
+/// Canonicalize the entry memory measured by aggregate mutations and
+/// read-before-write over the exact segment: XMM and the initial tail
+/// do not affect the output and are zeroed; the frame is reduced to its
+/// 24 read-before-write bytes — three LIB pointer qwords at
+/// `0x698`/`0x6b0`/`0x6c0`, all derived; the source (all 20 bytes read)
+/// is preserved.
+pub fn canonicalize_final4_memory(state: &mut Final4State) {
+    state.frame = vec![0; state.frame.len()];
+    for (offset, value) in [
+        (0x698usize, LIB_BASE + 0x1660),
+        (0x6b0, LIB_BASE + 0x34c0),
+        (0x6c0, LIB_BASE + 0x48e80),
+    ] {
+        state.frame[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    state.xmm = [[0; 16]; 16];
+    state.tail = [0; FINAL4_OUTPUT_LEN];
+}
+
 /// Return the four bytes consumed by the finalizer.
 pub fn final4(output: &[u8; FINAL4_OUTPUT_LEN]) -> [u8; 4] {
     output[16..20].try_into().expect("the final four bytes")

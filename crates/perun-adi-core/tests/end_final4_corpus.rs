@@ -4,7 +4,8 @@
 //! Private full-state differential gate for the final-four producer.
 
 use perun_adi_core::end_final4::{
-    canonicalize_final4_registers, final4, transform_final4, Final4State, FINAL4_OUTPUT_LEN,
+    canonicalize_final4_memory, canonicalize_final4_registers, final4, transform_final4,
+    Final4State, FINAL4_OUTPUT_LEN,
 };
 use std::path::{Path, PathBuf};
 
@@ -87,6 +88,14 @@ fn final4_producer_matches_two_complete_native_checkpoint_states() {
             generated == canonical_expected.tail && canonical.frame == canonical_expected.frame,
             "{case}: canonical GP output/frame diverged"
         );
+        let (mut canonical, canonical_expected, _) = load(&root.join(format!("{case}.bin")));
+        canonicalize_final4_registers(&mut canonical);
+        canonicalize_final4_memory(&mut canonical);
+        let generated = transform_final4(&mut canonical);
+        assert!(
+            generated == canonical_expected.tail,
+            "{case}: canonical GP/memory output diverged"
+        );
 
         if std::env::var_os("PERUN_END_FINAL4_GP_CENSUS").is_some() {
             let previous_hook = std::panic::take_hook();
@@ -112,6 +121,72 @@ fn final4_producer_matches_two_complete_native_checkpoint_states() {
                 eprintln!("{case}/final4: zero GP[{index}] -> {outcome}");
             }
             std::panic::set_hook(previous_hook);
+        }
+
+        if std::env::var_os("PERUN_END_FINAL4_MEMORY_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for class in ["frame", "xmm", "source", "tail"] {
+                let (mut probe, probe_expected, _) = load(&root.join(format!("{case}.bin")));
+                canonicalize_final4_registers(&mut probe);
+                match class {
+                    "frame" => probe.frame = vec![0; probe.frame.len()],
+                    "xmm" => probe.xmm = [[0; 16]; 16],
+                    "source" => probe.source = [0; FINAL4_OUTPUT_LEN],
+                    _ => probe.tail = [0; FINAL4_OUTPUT_LEN],
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let generated = transform_final4(&mut probe);
+                    (generated, probe)
+                }));
+                let outcome = match result {
+                    Ok((generated, final_state))
+                        if generated == probe_expected.tail
+                            && final_state.frame == probe_expected.frame =>
+                    {
+                        "output+frame match"
+                    }
+                    Ok((generated, _)) if generated == probe_expected.tail => "output-only match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/final4: zero {class} -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
+
+        if std::env::var_os("PERUN_END_FINAL4_FRAME_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            let mut needed: Vec<usize> = Vec::new();
+            for offset in 0..FRAME_LEN {
+                let (mut probe, probe_expected, _) = load(&root.join(format!("{case}.bin")));
+                canonicalize_final4_registers(&mut probe);
+                probe.frame[offset] ^= 0xff;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let generated = transform_final4(&mut probe);
+                    (generated, probe)
+                }));
+                let is_needed = match result {
+                    Ok((generated, _final_state)) => generated != probe_expected.tail,
+                    Err(_) => true,
+                };
+                if is_needed {
+                    needed.push(offset);
+                }
+            }
+            std::panic::set_hook(previous_hook);
+            let mut ranges: Vec<(usize, usize)> = Vec::new();
+            for offset in needed {
+                if let Some(last) = ranges.last_mut() {
+                    if last.1 == offset {
+                        last.1 = offset + 1;
+                        continue;
+                    }
+                }
+                ranges.push((offset, offset + 1));
+            }
+            eprintln!("{case}/final4 frame needed ranges: {ranges:?}");
         }
     }
     eprintln!("independent End final-four: 2 complete states and 20 output bytes matched");

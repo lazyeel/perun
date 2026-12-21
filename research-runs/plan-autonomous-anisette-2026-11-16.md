@@ -1293,3 +1293,15 @@ in 77 ranges plus two RW qwords, and tagfinal 36 frame bytes plus four
 RW qwords. Both memory canonicalizations preserve those subsets
 (deriving layout pointer qwords in the frame) and still match on
 **2/2 lineages**.
+
+---
+
+## 68. Final4 memory canonicalized to exact RBW — 2026-12-20
+
+Aggregate mutations show XMM and initial tail are inert for final4
+output; frame and source are needed. Exact read-before-write (segment
+located by mmap register search in the producer gap traces) gives
+24 frame bytes — three LIB pointer qwords at `0x698/0x6b0/0x6c0`, all
+derived — and all 20 source bytes. `canonicalize_final4_memory`
+zeroes XMM/tail/frame-rest and derives the pointers; the gate still
+matches on **2/2 lineages**.
