@@ -12,20 +12,269 @@ mod sap;
 mod scaffold;
 mod store;
 
-/// `perun adi-android headers` -- live Anisette headers from the Bionic lane.
+/// `perun adi-android` -- pure-Rust Android ADI lane.
+///
+/// Subcommands:
+/// ```text
+/// perun adi-android headers   [--state DIR] [--gsa] [--now]
+/// perun adi-android provision [--state DIR] [--gsa]
+/// perun adi-android login     --state DIR -e EMAIL -p PASSWORD [--auth-code CODE]
+/// ```
 fn cmd_adi_android(args: &[String]) -> i32 {
-    match args.first().map(String::as_str) {
-        None | Some("headers") => {}
-        Some(other) => {
-            eprintln!("error: unknown subcommand {other:?}");
-            eprintln!("usage: perun adi-android headers");
-            return 2;
+    let mut command: Option<String> = None;
+    let mut state: Option<String> = None;
+    let mut gsa = false;
+    let mut now = false;
+    let mut email: Option<String> = None;
+    let mut password: Option<String> = None;
+    let mut auth_code = String::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "headers" | "provision" | "login" => {
+                if command.is_some() {
+                    eprintln!("error: only one subcommand may be given");
+                    return 2;
+                }
+                command = Some(args[i].clone());
+            }
+            "--state" => {
+                i += 1;
+                let Some(value) = args.get(i) else {
+                    eprintln!("error: --state needs a directory");
+                    return 2;
+                };
+                state = Some(value.clone());
+            }
+            "--gsa" => gsa = true,
+            "--now" => now = true,
+            "-e" | "--email" => {
+                i += 1;
+                email = args.get(i).cloned();
+            }
+            "-p" | "--password" => {
+                i += 1;
+                password = args.get(i).cloned();
+            }
+            "-a" | "--auth-code" => {
+                i += 1;
+                auth_code = args.get(i).cloned().unwrap_or_default();
+            }
+            "-h" | "--help" => {
+                eprintln!(
+                    "usage: perun adi-android headers|provision|login [--state DIR] [--gsa] [--now]\n\
+                     \x20      perun adi-android login [--state DIR] -e EMAIL -p PASSWORD [--auth-code CODE]"
+                );
+                return 0;
+            }
+            other => {
+                eprintln!("error: unknown argument {other:?}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    let command = command.unwrap_or_else(|| "headers".to_string());
+    let paths = match state {
+        Some(dir) => store::android::AndroidPaths::new(dir),
+        None => match store::android::AndroidPaths::default_dir() {
+            Ok(paths) => paths,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 1;
+            }
+        },
+    };
+    match command.as_str() {
+        "headers" => {
+            let epoch = if now {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0)
+            } else {
+                return adi_android_headers_at(&paths, gsa, None);
+            };
+            adi_android_headers_at(&paths, gsa, Some(epoch))
+        }
+        "provision" => adi_android_provision(&paths, gsa),
+        "login" => {
+            let (Some(email), Some(password)) = (email, password) else {
+                eprintln!("error: login requires -e/--email and -p/--password");
+                return 2;
+            };
+            adi_android_login(&paths, &email, &password, &auth_code)
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn adi_android_headers_at(
+    paths: &store::android::AndroidPaths,
+    gsa: bool,
+    epoch: Option<i64>,
+) -> i32 {
+    let epoch = match epoch {
+        Some(epoch) => epoch,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+    };
+    let result = if gsa {
+        store::android::mint_gsa_headers(paths, epoch)
+    } else {
+        store::android::mint_store_headers(paths, epoch)
+    };
+    match result {
+        Ok((otp, mid)) => {
+            let (otp_name, mid_name) = if gsa {
+                ("X-Apple-I-MD", "X-Apple-I-MD-M")
+            } else {
+                ("X-Apple-AMD", "X-Apple-AMD-M")
+            };
+            println!("{otp_name}:   {otp}");
+            println!("{mid_name}: {mid}");
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
         }
     }
-    match perun_adi_bionic::generate_headers() {
-        Ok(h) => {
-            println!("X-Apple-I-MD:   {}", h.md);
-            println!("X-Apple-I-MD-M: {}", h.mdm);
+}
+
+fn adi_android_provision(paths: &store::android::AndroidPaths, gsa: bool) -> i32 {
+    let http = match store::android::http_new() {
+        Ok(http) => http,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let identity = match paths.load_or_create_identity() {
+        Ok(identity) => identity,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let result = if gsa {
+        let state = match store::android::provision_gsa_profile(&http, &identity) {
+            Ok(state) => state,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 1;
+            }
+        };
+        paths.save_gsa_state(&state).map(|()| ("Android GrandSlam", state))
+    } else {
+        let bag = match store::android::fetch_bag(&http, &identity.user_agent) {
+            Ok(bag) => bag,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 1;
+            }
+        };
+        let state = match store::android::provision_store_profile(&http, &identity, &bag) {
+            Ok(state) => state,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return 1;
+            }
+        };
+        paths.save_store_state(&state).map(|()| ("Android Store", state))
+    };
+    match result {
+        Ok((label, state)) => {
+            println!(
+                "provisioned {label}: profile=0x{:016x} secondary_len={} profile_data_len={}",
+                state.profile,
+                state.secondary.len(),
+                state.profile_data.len()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+fn adi_android_login(
+    paths: &store::android::AndroidPaths,
+    email: &str,
+    password: &str,
+    auth_code: &str,
+) -> i32 {
+    let http = match store::android::http_new() {
+        Ok(http) => http,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let identity = match paths.load_or_create_identity() {
+        Ok(identity) => identity,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let bag = match store::android::fetch_bag(&http, &identity.user_agent) {
+        Ok(bag) => bag,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let store_state = match paths.load_store_state() {
+        Ok(state) => state,
+        Err(_) => {
+            match store::android::provision_store_profile(&http, &identity, &bag) {
+                Ok(state) => {
+                    if let Err(e) = paths.save_store_state(&state) {
+                        eprintln!("error: {e}");
+                        return 1;
+                    }
+                    state
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return 1;
+                }
+            }
+        }
+    };
+    let mut client = match store::android::AndroidStoreClient::new(identity, bag, store_state) {
+        Ok(client) => client,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let mut code = auth_code.trim().to_string();
+    match client.login(email, password, &mut code) {
+        Ok(outcome) if outcome.two_factor_required => {
+            eprintln!("2FA code required; rerun with --auth-code");
+            1
+        }
+        Ok(outcome) if outcome.code_rejected => {
+            eprintln!("2FA code rejected");
+            1
+        }
+        Ok(outcome) => {
+            if let Err(e) = paths.save_session(&outcome.session) {
+                eprintln!("error: {e}");
+                return 1;
+            }
+            println!(
+                "login ok: dsid_len={} token_len={} storefront={}",
+                outcome.session.dsid.len(),
+                outcome.session.password_token.len(),
+                outcome.session.storefront
+            );
             0
         }
         Err(e) => {
@@ -1750,9 +1999,11 @@ fn low_level_help(sub: &str) -> Option<&'static str> {
             "  table, without mapping it or running any guest code.\n"
         ),
         "adi-android" => concat!(
-            "usage: perun adi-android headers\n\n",
-            "  Run Anisette v3 against the Android Bionic runtime, un-emulated on\n",
-            "  x86_64, and print the live X-Apple-I-MD headers it produces.\n\n",
+            "usage: perun adi-android headers|provision|login [--state DIR] [--gsa] [--now]\n\n",
+            "  Pure-Rust Android ADI lane (no Apple binary, no Bionic linker):\n",
+            "  provision the Android Store profile and print X-Apple-AMD headers,\n",
+            "  or log in through the Store authenticateAccount endpoint.\n",
+            "  --gsa selects the Android GrandSlam profile (X-Apple-I-MD).\n\n",
         ),
         "adi-windows" => concat!(
             "usage: perun adi-windows headers [<image.dll>] [--adi-dir DIR]\n\n",

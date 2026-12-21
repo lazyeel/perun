@@ -37,6 +37,7 @@ perun-shims = { workspace = true }
 # other.
 perun-adi-bionic = { workspace = true }
 perun-adi-win32 = { workspace = true }
+perun-adi-core = { path = "../perun-adi-core" }
 libc = "0.2"
 # bzip2 for the first-run asset fetcher. 0.6 defaults to `libbz2-rs-sys`, a
 # pure-Rust translation of libbzip2, so this is not a C dependency. It replaced

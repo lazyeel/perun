@@ -485,6 +485,7 @@ dependencies = [
  "bzip2",
  "libc",
  "perun-adi-bionic",
+ "perun-adi-core",
  "perun-adi-win32",
  "perun-core",
  "perun-shims",

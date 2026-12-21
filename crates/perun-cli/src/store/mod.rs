@@ -26,6 +26,7 @@
 //! it; Apple sends to the default number on its own.
 
 pub mod account;
+pub mod android;
 pub mod appstore;
 pub mod bag;
 pub mod cli;
