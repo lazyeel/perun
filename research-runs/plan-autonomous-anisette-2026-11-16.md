@@ -1364,6 +1364,19 @@ stays preserved.
 
 ---
 
+## 76. Tag-chain library, exact tail heap reads, tag-round XMM — 2026-12-21
+
+`end_tag_chain::transform_tag_chain` now exposes the linked
+round -> middles -> tagfinal sequence as a library entry, validated on
+the flat same-process bundles. Tail heap entry state is narrowed to the
+6792 bytes actually read by the generated core (logged
+instrumentation; trace-prefix RBW alone was incomplete because the
+trace covers only the first iterations of the 34× loop). Tag-round XMM
+is narrowed to registers {9,10,11,14,15}. Details are in
+`research-runs/end-tag-chain-and-tail-heap-2026-12-21.md`.
+
+---
+
 ## 75. End source32c heap narrowed to exact RBW — 2026-12-20
 
 Read-before-write over both End source32c traces gives identical heap

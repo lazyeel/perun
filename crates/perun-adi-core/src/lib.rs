@@ -66,6 +66,8 @@
 //! * [`end_tag_middle0`] / [`end_tag_middle1`] / [`end_tag_middle2`] /
 //!   [`end_tag_middle3`] -- middle-tag stages checked against complete
 //!   checkpoint states and a same-process chain;
+//! * [`end_tag_chain`] -- the linked tag-round -> middle0..3 -> tag-final
+//!   chain over the measured same-process state handoffs;
 //! * [`end_pretail`] -- the independent 544-iteration End pre-transformation
 //!   over an explicit semantic intermediate state (not full ProvisioningEnd);
 //! * [`end_tail`]    -- the independent 34-block End transformation over an
@@ -115,6 +117,7 @@ mod end_source32c_tables;
 pub mod end_source60;
 mod end_source60_core;
 mod end_source60_tables;
+pub mod end_tag_chain;
 pub mod end_tag_middle0;
 mod end_tag_middle0_core;
 mod end_tag_middle0_tables;

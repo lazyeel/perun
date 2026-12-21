@@ -36,7 +36,8 @@ pub fn canonicalize_tag_round_registers(state: &mut TagRoundState) {
 /// and read-before-write: the heap is not read and is zeroed; the frame
 /// is reduced to its 196 read-before-write bytes in 11 ranges (the
 /// qword at `0x280` is derived as `HIGH+0x1500`); the RW is reduced to
-/// the single qword at `0x2c68`. XMM state is preserved.
+/// the single qword at `0x2c68`; XMM registers other than
+/// 9/10/11/14/15 are zeroed (per-register census union over lineages).
 pub fn canonicalize_tag_round_memory(state: &mut TagRoundState) {
     let original_frame = state.frame.clone();
     let original_data = state.data;
@@ -60,6 +61,9 @@ pub fn canonicalize_tag_round_memory(state: &mut TagRoundState) {
     state.data = [0; 0x5000];
     state.data[0x2c68..0x2c70].copy_from_slice(&original_data[0x2c68..0x2c70]);
     state.heap = [0; 0x4000];
+    for index in [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13] {
+        state.xmm[index] = [0; 16];
+    }
 }
 
 pub(crate) type Xmm = [u8; 16];

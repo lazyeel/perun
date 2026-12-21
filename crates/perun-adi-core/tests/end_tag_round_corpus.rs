@@ -120,6 +120,27 @@ fn tag_round_matches_two_independent_native_states() {
             }
             std::panic::set_hook(previous_hook);
         }
+
+        if std::env::var_os("PERUN_END_TAG_ROUND_XMM_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            for index in 0..16 {
+                let (mut probe, exp_a, exp_b) = load(&root.join(format!("{case}.bin")));
+                canonicalize_tag_round_registers(&mut probe);
+                canonicalize_tag_round_memory(&mut probe);
+                probe.xmm[index] = [0; 16];
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transform_tag_round(&mut probe)
+                }));
+                let outcome = match result {
+                    Ok((gen_a, gen_b)) if gen_a == exp_a && gen_b == exp_b => "output match",
+                    Ok(_) => "mismatch",
+                    Err(_) => "panic",
+                };
+                eprintln!("{case}/tag_round: zero XMM[{index}] -> {outcome}");
+            }
+            std::panic::set_hook(previous_hook);
+        }
     }
     eprintln!("independent End tag round: 2 states and 2 x 1024 bytes per state matched");
 }
