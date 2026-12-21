@@ -1250,3 +1250,15 @@ written, and the full 544-byte source is read. The frame qwords at
 (`SOURCE_ADDRESS`) are derived; the remaining range bytes are preserved.
 `canonicalize_pretail_memory` zeroes the rest of the frame alongside
 heap/RW/tail; the gate still matches on **2/2 lineages**.
+
+---
+
+## 64. Tail frame/RW narrowed to RBW subsets — 2026-12-20
+
+Read-before-write over the exact tail segment (7001 executed
+instructions) gives 593 frame bytes in 24 ranges and four RW qwords.
+`canonicalize_tail_memory` preserves those ranges (deriving nine layout
+pointer qwords in the frame) and zeroes the rest of frame/RW. The heap
+(lineage-dependent read ranges) and the tail buffer (unwritten bytes
+pass through to the output) are preserved. The gate still matches on
+**2/2 lineages**.

@@ -4,7 +4,8 @@
 //! Private differential gate for the independent 34-block End tail circuit.
 
 use perun_adi_core::end_tail::{
-    canonicalize_tail_registers, transform_tail, TailState, TAIL_LEN, TAIL_STATE_LEN,
+    canonicalize_tail_memory, canonicalize_tail_registers, transform_tail, TailState, TAIL_LEN,
+    TAIL_STATE_LEN,
 };
 use std::path::PathBuf;
 
@@ -45,6 +46,7 @@ fn tail_matches_two_independent_native_states() {
     for case in ["case1", "case2"] {
         let (mut state, expected) = load(root.join(format!("{case}.bin")));
         canonicalize_tail_registers(&mut state);
+        canonicalize_tail_memory(&mut state);
         let actual = transform_tail(&mut state);
         let mismatches = actual
             .iter()
