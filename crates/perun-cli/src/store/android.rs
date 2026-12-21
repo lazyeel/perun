@@ -361,6 +361,18 @@ impl AndroidPaths {
     pub fn save_gsa_state(&self, state: &StateBody) -> Result<(), AndroidError> {
         self.save_state(&self.gsa_state_file(), state)
     }
+    pub fn save_gsa_routing_info(&self, info: &str) -> Result<(), AndroidError> {
+        self.ensure()?;
+        self.write_private(
+            &self.dir.join("gsa_rinfo.txt"),
+            info.trim().as_bytes(),
+        )
+    }
+    pub fn load_gsa_routing_info(&self) -> String {
+        std::fs::read_to_string(self.dir.join("gsa_rinfo.txt"))
+            .map(|text| text.trim().to_string())
+            .unwrap_or_default()
+    }
     pub fn load_gsa_state(&self) -> Result<StateBody, AndroidError> {
         self.load_state(&self.gsa_state_file())
     }
@@ -1040,10 +1052,15 @@ pub fn provision_store_profile(
 }
 
 /// Provision an Android GrandSlam profile (`X-Apple-I-MD*`, 384-byte secondary).
+pub struct GsaProvisioned {
+    pub state: StateBody,
+    pub routing_info: String,
+}
+
 pub fn provision_gsa_profile(
     http: &Http,
     identity: &AndroidIdentity,
-) -> Result<StateBody, AndroidError> {
+) -> Result<GsaProvisioned, AndroidError> {
     let now = now_unix() as u32;
     let client_time = utc_time(now_unix());
     let control_headers = vec![
@@ -1162,7 +1179,15 @@ pub fn provision_gsa_profile(
         .try_into()
         .map_err(|_| AndroidError::Format("trust key length".into()))?;
     let state = session.finish(&ptm, &trust)?;
-    Ok(state)
+    let routing_info = response
+        .get("X-Apple-I-MD-RINFO")
+        .and_then(Plist::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(GsaProvisioned {
+        state,
+        routing_info,
+    })
 }
 
 // ---- SAP ----
@@ -1629,10 +1654,46 @@ pub fn mint_gsa_headers(
         user_agent: identity.user_agent.clone(),
         client_info: identity.client_info.clone(),
         local_user_hash: identity.local_user_hash.clone(),
-        routing_info: String::new(),
+        routing_info: paths.load_gsa_routing_info(),
     };
     let tokens = profile.headers(unix_seconds)?;
     Ok((tokens.otp_b64, tokens.mid_b64))
+}
+
+/// Full Android GrandSlam header bundle (`X-Apple-I-MD*` plus device and
+/// client identity headers) from a stored GSA profile.
+pub fn gsa_header_lines(
+    paths: &AndroidPaths,
+    unix_seconds: i64,
+) -> Result<Vec<(String, String)>, AndroidError> {
+    let identity = paths.load_identity()?;
+    let state = paths.load_gsa_state()?;
+    let profile = AndroidProfile {
+        state,
+        android_id: identity.android_id.clone(),
+        device_id: identity.device_id.clone(),
+        user_agent: identity.user_agent.clone(),
+        client_info: identity.client_info.clone(),
+        local_user_hash: identity.local_user_hash.clone(),
+        routing_info: paths.load_gsa_routing_info(),
+    };
+    let tokens = profile.headers(unix_seconds)?;
+    Ok(vec![
+        ("X-Apple-I-MD".to_string(), tokens.otp_b64),
+        ("X-Apple-I-MD-M".to_string(), tokens.mid_b64),
+        ("X-Mme-Device-Id".to_string(), identity.device_id.clone()),
+        (
+            "X-Apple-I-MD-LU".to_string(),
+            identity.local_user_hash.clone(),
+        ),
+        ("X-MMe-Client-Info".to_string(), identity.client_info.clone()),
+        (
+            "X-Apple-Client-App-Name".to_string(),
+            "Music".to_string(),
+        ),
+        ("User-Agent".to_string(), identity.user_agent.clone()),
+        ("X-Apple-I-MD-RINFO".to_string(), profile.routing_info.clone()),
+    ])
 }
 
 pub fn http_new() -> Result<Http, AndroidError> {

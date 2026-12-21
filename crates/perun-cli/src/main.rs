@@ -144,6 +144,15 @@ fn adi_android_headers_at(
             };
             println!("{otp_name}:   {otp}");
             println!("{mid_name}: {mid}");
+            if gsa
+                && let Ok(headers) = store::android::gsa_header_lines(paths, epoch)
+            {
+                for (name, value) in headers {
+                    if name == "X-Apple-I-MD-RINFO" && !value.is_empty() {
+                        println!("{name}: {value}");
+                    }
+                }
+            }
             0
         }
         Err(e) => {
@@ -169,14 +178,20 @@ fn adi_android_provision(paths: &store::android::AndroidPaths, gsa: bool) -> i32
         }
     };
     let result = if gsa {
-        let state = match store::android::provision_gsa_profile(&http, &identity) {
-            Ok(state) => state,
+        let provisioned = match store::android::provision_gsa_profile(&http, &identity) {
+            Ok(provisioned) => provisioned,
             Err(e) => {
                 eprintln!("error: {e}");
                 return 1;
             }
         };
-        paths.save_gsa_state(&state).map(|()| ("Android GrandSlam", state))
+        if let Err(e) = paths.save_gsa_routing_info(&provisioned.routing_info) {
+            eprintln!("error: {e}");
+            return 1;
+        }
+        paths
+            .save_gsa_state(&provisioned.state)
+            .map(|()| ("Android GrandSlam", provisioned.state))
     } else {
         let bag = match store::android::fetch_bag(&http, &identity.user_agent) {
             Ok(bag) => bag,
