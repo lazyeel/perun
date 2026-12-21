@@ -32,10 +32,33 @@ pub fn canonicalize_tag_round_registers(state: &mut TagRoundState) {
     state.registers[14] = LIB_BASE + 0x24790;
 }
 
-/// Canonicalize the entry heap measured by aggregate zero mutation: the
-/// heap does not affect the output and is zeroed; frame/RW/XMM are
-/// preserved.
+/// Canonicalize the entry memory measured by aggregate zero mutations
+/// and read-before-write: the heap is not read and is zeroed; the frame
+/// is reduced to its 196 read-before-write bytes in 11 ranges (the
+/// qword at `0x280` is derived as `HIGH+0x1500`); the RW is reduced to
+/// the single qword at `0x2c68`. XMM state is preserved.
 pub fn canonicalize_tag_round_memory(state: &mut TagRoundState) {
+    let original_frame = state.frame.clone();
+    let original_data = state.data;
+    state.frame = vec![0; state.frame.len()];
+    for (lo, hi) in [
+        (0x228usize, 0x22cusize),
+        (0x280, 0x288),
+        (0x390, 0x3b0),
+        (0x420, 0x430),
+        (0x470, 0x480),
+        (0x530, 0x560),
+        (0x570, 0x580),
+        (0x600, 0x610),
+        (0x620, 0x630),
+        (0x640, 0x650),
+        (0x668, 0x670),
+    ] {
+        state.frame[lo..hi].copy_from_slice(&original_frame[lo..hi]);
+    }
+    state.frame[0x280..0x288].copy_from_slice(&(HIGH_ADDRESS + 0x1500).to_le_bytes());
+    state.data = [0; 0x5000];
+    state.data[0x2c68..0x2c70].copy_from_slice(&original_data[0x2c68..0x2c70]);
     state.heap = [0; 0x4000];
 }
 

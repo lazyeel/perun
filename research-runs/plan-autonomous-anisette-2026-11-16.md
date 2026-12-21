@@ -1262,3 +1262,13 @@ pointer qwords in the frame) and zeroes the rest of frame/RW. The heap
 (lineage-dependent read ranges) and the tail buffer (unwritten bytes
 pass through to the output) are preserved. The gate still matches on
 **2/2 lineages**.
+
+---
+
+## 65. Tag-round frame/RW narrowed to RBW subsets — 2026-12-20
+
+Read-before-write over the exact tag-round segment (64×321 instructions)
+gives 196 frame bytes in 11 ranges, no heap reads, and one RW qword at
+`0x2c68`. `canonicalize_tag_round_memory` preserves those ranges
+(deriving the frame qword at `0x280` as `HIGH+0x1500`) and zeroes the
+rest of frame/RW/heap; the gate still matches on **2/2 lineages**.
