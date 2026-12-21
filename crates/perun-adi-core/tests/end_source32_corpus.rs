@@ -198,6 +198,25 @@ fn source32c_matches_and_chains_after_b_on_two_states() {
             }
             std::panic::set_hook(previous_hook);
         }
+
+        if std::env::var_os("PERUN_END_SOURCE32C_HEAP_CENSUS").is_some() {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            let (mut probe, probe_expected) = load_c(&root_c.join(format!("{case}.bin")));
+            canonicalize_source32c_registers(&mut probe);
+            canonicalize_end_source32c_memory(&mut probe);
+            probe.heap = [0; 0x4000];
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                transform_source32c(&mut probe)
+            }));
+            let outcome = match result {
+                Ok(generated) if generated == probe_expected => "output match",
+                Ok(_) => "mismatch",
+                Err(_) => "panic",
+            };
+            eprintln!("{case}/source32c: zero heap -> {outcome}");
+            std::panic::set_hook(previous_hook);
+        }
     }
     eprintln!("independent source-32c: B -> C on 2 states and 32 bytes per state matched");
 }

@@ -1358,7 +1358,9 @@ Read-before-write over the exact End source32c segment gives 172 frame
 bytes in 14 ranges and four RW qwords; heap reads exist but are
 preserved whole. `canonicalize_end_source32c_memory` preserves those
 subsets (deriving eleven layout pointer qwords) and the End bundle gate
-still passes on **2/2 states**.
+still passes on **2/2 states**. A follow-up heap census confirms the
+End source32c heap is output-required (unlike the Start passes), so it
+stays preserved.
 
 ---
 
