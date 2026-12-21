@@ -13,14 +13,17 @@ use perun_adi_core::cold_stages::{
 };
 use perun_adi_core::digest::DigestInputs;
 use perun_adi_core::end_source32a::{
-    canonicalize_source32a_registers, transform_source32a, Source32aState,
+    canonicalize_source32a_memory, canonicalize_source32a_registers, transform_source32a,
+    Source32aState,
 };
 use perun_adi_core::end_source32b::{
-    canonicalize_source32b_registers, transform_source32b, Source32bState,
+    canonicalize_source32b_memory, canonicalize_source32b_registers, transform_source32b,
+    Source32bState,
 };
 use perun_adi_core::end_source32c::Source32cState;
 use perun_adi_core::end_source60::{
-    canonicalize_source60_registers, transform_source60, Source60State,
+    canonicalize_source60_memory, canonicalize_source60_registers, transform_source60,
+    Source60State,
 };
 use perun_adi_core::mixer::body_a;
 use perun_adi_core::mixer_genesis::{
@@ -51,8 +54,8 @@ use perun_adi_core::source60_seed::{
 use perun_adi_core::spim::Spim;
 use perun_adi_core::start::{generate_cpim_from_cold_state, ColdStartInputs};
 use perun_adi_core::start_source32c::{
-    canonicalize_start_source32c_pass1_registers, canonicalize_start_source32c_pass2_registers,
-    transform_start_source32c_pass,
+    canonicalize_start_source32c_memory, canonicalize_start_source32c_pass1_registers,
+    canonicalize_start_source32c_pass2_registers, transform_start_source32c_pass,
 };
 use perun_adi_core::warm_source32::{
     canonicalize_source32_final_memory, canonicalize_source32_final_registers,
@@ -468,6 +471,94 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
             std::panic::set_hook(previous_hook);
         }
 
+        if std::env::var_os("PERUN_COLD_MEMORY_CENSUS").is_some() {
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+              .stack_size(256 * 1024 * 1024)
+              .spawn_scoped(scope, || {
+            let previous_hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(|_| {}));
+            macro_rules! memory_census {
+                ($label:expr, $make:expr, $transform:expr, $setup:expr, $canon:expr) => {{
+                    let expected = {
+                        let mut probe = Box::new($make);
+                        $setup(&mut probe);
+                        $canon(&mut probe);
+                        $transform(&mut probe)
+                    };
+                    for class in ["frame", "heap", "data"] {
+                        let mut probe = Box::new($make);
+                        $setup(&mut probe);
+                        $canon(&mut probe);
+                        match class {
+                            "frame" => probe.frame = vec![0; probe.frame.len()],
+                            "heap" => probe.heap = [0; HIGH_LEN],
+                            _ => probe.data = [0; DATA_LEN],
+                        }
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            $transform(&mut probe)
+                        }));
+                        let outcome = match result {
+                            Ok(generated) if generated == expected => "output match",
+                            Ok(_) => "mismatch",
+                            Err(_) => "panic",
+                        };
+                        eprintln!("{case}/{}: zero {class} -> {outcome}", $label);
+                    }
+                }};
+            }
+            memory_census!(
+                "a",
+                source32a(&load("a")),
+                transform_source32a,
+                |state: &mut Source32aState| state.tail = [0; 0x20],
+                canonicalize_source32a_registers
+            );
+            let a_out = {
+                let mut probe = source32a(&load("a"));
+                probe.tail = [0; 0x20];
+                transform_source32a(&mut probe)
+            };
+            memory_census!(
+                "b",
+                source32b(&load("b")),
+                transform_source32b,
+                |state: &mut Source32bState| {
+                    state.source = a_out;
+                    state.tail = a_out;
+                },
+                canonicalize_source32b_registers
+            );
+            let c_bytes = load("c");
+            memory_census!(
+                "c1",
+                source32c(&c_bytes[..SOURCE32_STATE_LEN]),
+                transform_start_source32c_pass,
+                |_state: &mut Source32cState| {},
+                canonicalize_start_source32c_pass1_registers
+            );
+            memory_census!(
+                "c2",
+                source32c(&c_bytes[SOURCE32_STATE_LEN..]),
+                transform_start_source32c_pass,
+                |_state: &mut Source32cState| {},
+                canonicalize_start_source32c_pass2_registers
+            );
+            memory_census!(
+                "source60",
+                source60(&load("source60")),
+                transform_source60,
+                |state: &mut Source60State| state.tail = [0; 0x3c],
+                canonicalize_source60_registers
+            );
+            std::panic::set_hook(previous_hook);
+              })
+              .unwrap()
+              .join()
+              .unwrap();
+            });
+        }
+
         let mut a = source32a(&load("a"));
         if let Some(warm_root) = warm_root.as_deref() {
             let (mut initial, mut two_pass, mut final_state) = load_warm_triple(warm_root, case);
@@ -489,6 +580,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         }
         a.tail = [0; 0x20];
         canonicalize_source32a_registers(&mut a);
+        canonicalize_source32a_memory(&mut a);
         let a_output = transform_source32a(&mut a);
         let mut b = source32b(&load("b"));
         assert!(
@@ -498,6 +590,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         b.source = a_output;
         b.tail = a_output;
         canonicalize_source32b_registers(&mut b);
+        canonicalize_source32b_memory(&mut b);
         let b_output = transform_source32b(&mut b);
 
         let c_bytes = load("c");
@@ -511,6 +604,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         c.source = b_output;
         c.tail = b_output;
         canonicalize_start_source32c_pass1_registers(&mut c);
+        canonicalize_start_source32c_memory(&mut c);
         let first = transform_start_source32c_pass(&mut c);
         assert!(
             first == middle.source && first == middle.tail,
@@ -519,6 +613,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         middle.source = first;
         middle.tail = first;
         canonicalize_start_source32c_pass2_registers(&mut middle);
+        canonicalize_start_source32c_memory(&mut middle);
         let source32 = transform_start_source32c_pass(&mut middle);
 
         let mut d4 = cold_stage(&load("d4"));
@@ -592,6 +687,7 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
         }
         source60_state.tail = [0; 0x3c];
         canonicalize_source60_registers(&mut source60_state);
+        canonicalize_source60_memory(&mut source60_state);
         let source60_output = transform_source60(&mut source60_state);
 
         let mut f8 = cold_stage(&load("f8"));

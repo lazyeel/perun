@@ -56,6 +56,12 @@ pub fn canonicalize_start_source32c_pass2_registers(state: &mut Source32cState) 
     canonicalize_start_source32c_registers(state, true);
 }
 
+/// Canonicalize the entry heap measured by aggregate zero mutations:
+/// the heap does not affect the output of either pass and is zeroed.
+pub fn canonicalize_start_source32c_memory(state: &mut Source32cState) {
+    state.heap = [0; 0x4000];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

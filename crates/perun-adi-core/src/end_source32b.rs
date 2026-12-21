@@ -33,6 +33,13 @@ pub fn canonicalize_source32b_registers(state: &mut Source32bState) {
     state.registers[14] = r14;
 }
 
+/// Canonicalize the entry memory measured by aggregate zero mutations:
+/// heap and relocated RW do not affect the output and are zeroed.
+pub fn canonicalize_source32b_memory(state: &mut Source32bState) {
+    state.heap = [0; 0x4000];
+    state.data = [0; 0x5000];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

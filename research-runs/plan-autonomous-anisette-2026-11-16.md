@@ -1305,3 +1305,13 @@ located by mmap register search in the producer gap traces) gives
 derived — and all 20 source bytes. `canonicalize_final4_memory`
 zeroes XMM/tail/frame-rest and derives the pointers; the gate still
 matches on **2/2 lineages**.
+
+---
+
+## 69. Cold source32/source60 inert memory zeroed — 2026-12-20
+
+Aggregate zero mutations in the cold gate show the heap is inert for
+source32a/b/c and source60 outputs, and RW is additionally inert for
+source32b. The corresponding `canonicalize_*_memory` functions zero
+those classes in the cold chain; the full gate still reports
+`generated independent inputs=8` with **276/276 CPIM bytes**.

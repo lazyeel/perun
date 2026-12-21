@@ -47,6 +47,12 @@ pub fn canonicalize_source60_registers(state: &mut Source60State) {
     state.registers[15] = LIB_BASE + 0x44c20;
 }
 
+/// Canonicalize the entry heap measured by aggregate zero mutation: the
+/// heap does not affect the output and is zeroed.
+pub fn canonicalize_source60_memory(state: &mut Source60State) {
+    state.heap = [0; 0x4000];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
