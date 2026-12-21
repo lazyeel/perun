@@ -1364,6 +1364,16 @@ stays preserved.
 
 ---
 
+## 75. End source32c heap narrowed to exact RBW — 2026-12-20
+
+Read-before-write over both End source32c traces gives identical heap
+ranges (1136 bytes in 225 ranges) on both lineages; the heap is required
+but only those bytes are read before being written.
+`canonicalize_end_source32c_memory` now preserves exactly those ranges
+and zeroes the rest of the heap; the End bundle gate still passes.
+
+---
+
 ## 74. Source60 memory ABI also passes the End bundle — 2026-12-20
 
 `canonicalize_source60_memory` (frame/RW RBW subsets derived earlier
