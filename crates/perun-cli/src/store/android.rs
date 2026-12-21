@@ -1239,7 +1239,7 @@ pub struct AndroidStoreClient {
     http: Http,
     identity: AndroidIdentity,
     bag: UrlBag,
-    store_state: StateBody,
+    store_state: Option<StateBody>,
     session_cookies: Vec<StoreCookie>,
 }
 
@@ -1247,7 +1247,7 @@ impl AndroidStoreClient {
     pub fn new(
         identity: AndroidIdentity,
         bag: UrlBag,
-        store_state: StateBody,
+        store_state: Option<StateBody>,
     ) -> Result<Self, AndroidError> {
         Ok(AndroidStoreClient {
             http: Http::new()?,
@@ -1258,17 +1258,14 @@ impl AndroidStoreClient {
         })
     }
 
+    /// The Store ADI state adopted during login (including an
+    /// `AMD-Action::SP` challenge provisioning), if any.
+    pub fn store_state(&self) -> Option<&StateBody> {
+        self.store_state.as_ref()
+    }
+
     fn store_headers(&self, unix_seconds: i64) -> Result<Vec<(String, String)>, AndroidError> {
-        let profile = StoreProfile {
-            state: self.store_state.clone(),
-            storefront: self.bag.storefront.clone(),
-            store_guid: self.identity.store_guid.clone(),
-            device_id: self.identity.device_id.clone(),
-            android_id: self.identity.android_id.clone(),
-            user_agent: self.identity.user_agent.clone(),
-        };
-        let tokens = profile.headers(unix_seconds)?;
-        Ok(vec![
+        let mut headers = vec![
             ("User-Agent".to_string(), self.identity.user_agent.clone()),
             (
                 "Content-Type".to_string(),
@@ -1279,9 +1276,21 @@ impl AndroidStoreClient {
                 "X-Apple-Store-Front".to_string(),
                 self.bag.storefront.clone(),
             ),
-            ("X-Apple-AMD-M".to_string(), tokens.mid_b64),
-            ("X-Apple-AMD".to_string(), tokens.otp_b64),
-        ])
+        ];
+        if let Some(state) = self.store_state.clone() {
+            let profile = StoreProfile {
+                state,
+                storefront: self.bag.storefront.clone(),
+                store_guid: self.identity.store_guid.clone(),
+                device_id: self.identity.device_id.clone(),
+                android_id: self.identity.android_id.clone(),
+                user_agent: self.identity.user_agent.clone(),
+            };
+            let tokens = profile.headers(unix_seconds)?;
+            headers.push(("X-Apple-AMD-M".to_string(), tokens.mid_b64));
+            headers.push(("X-Apple-AMD".to_string(), tokens.otp_b64));
+        }
+        Ok(headers)
     }
 
     /// Perform the login exchange. `two_factor` supplies a 6-digit code
@@ -1292,7 +1301,10 @@ impl AndroidStoreClient {
         password: &str,
         code: &mut String,
     ) -> Result<LoginOutcome, AndroidError> {
-        let mut url = self.bag.authenticate_account.clone();
+        let mut url = std::env::var("PERUN_ANDROID_AUTH_URL")
+            .ok()
+            .filter(|value| value.starts_with("https://"))
+            .unwrap_or_else(|| self.bag.authenticate_account.clone());
         let mut redirects = 0u32;
         let mut retried = false;
         // Provision the SAP session lazily on the first request.
@@ -1433,8 +1445,8 @@ impl AndroidStoreClient {
                     let trust: [u8; 16] = trust_key
                         .try_into()
                         .map_err(|_| AndroidError::Format("SP trust key length".into()))?;
-                self.store_state = session.finish(&setting_info, &trust)?;
-                continue;
+                    self.store_state = Some(session.finish(&setting_info, &trust)?);
+                    continue;
             }
             let action_kind = doc
                 .get("action")

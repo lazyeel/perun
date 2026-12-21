@@ -1461,3 +1461,82 @@ rejected as -80044. The public -20970 vs -80045 split was not
 reproduced from this host. `gsd.apple.com` answers 403 to both known
 A-records with the Android claim. Android Store/Music routing and the
 native Windows/macOS ADI routes remain documented fallbacks.
+
+---
+
+## 81. Reference survey: Android Store route and pure-Rust lane — 2026-12-21
+
+Surveyed the latest upstream implementations and discussions (all cloned
+under `/tmp/opencode/refs` plus wrapper-v2 / amcore-hiro-go / Apparition):
+
+- **amcore-hiro-go** (Go; AGPL) provides the complete pure-Go Android
+  Apple Music Store path: `bag.xml?ix=6` -> `sign-sap-setup-cert` +
+  `sign-sap-setup` (SAP v200, device type 66) -> `GsService2/lookup` ->
+  `startMachineProvisioning` -> `amd-finish-provisioning` (Store state
+  `0xFFFFFFFFFFFFFFFF`, 272-byte secondary) -> `authenticateAccount`
+  (`auth.itunes.apple.com/auth/v1/native`) with `X-Apple-AMD-M` /
+  `X-Apple-AMD`, SAP `X-Apple-ActionSignature`, and first-boot
+  `AMD-Action::SP` challenge handling.
+- **apple-auth** (C++20; MIT) independently implements the same Store ADI
+  provisioning, SAP v200 session, and Android Music Store login, with
+  `profile=0xFFFFFFFFFFFFFFFF`/272-byte Store, `0xFFFFFFFFFFFFFFFE`/384-byte
+  Android GrandSlam and the matching ADI hash/OTP/key-decoding tables.
+  Its decoded constant tables were dumped and cross-checked byte-for-byte
+  against the live-verified tables in amcore-hiro-go.
+- **wrapper-v2** (PR #24 / issue #23) confirms native Android Music login
+  and the device fingerprint (`Music/5.0.2/Android/10/Pixel 8/7663314/...`
+  with 16-hex Android ID) is the right client shape.
+- **anisette-v3-server #61 / PR #62**, **fdkevin0/anisette-server-rs**,
+  **passwords-app #130/#144**, **AltDaemonModern 1.2.2**, **SideSign PR #5**
+  and **ios27-sideload-notes** all agree: since Oct 2026 GrandSlam
+  `GsService2` matches the ADI platform against the claimed client-info;
+  Android ADI is edge-blocked / `-80045` on `gsa`, while Windows/macOS ADI
+  with matching claims pass. For Android the working route is the Store
+  Music path, not `GsService2`.
+- **Shuaige77791/impactor-anisette-fix** shows the 503 on missing/stale
+  anisette headers; **IT-Kuny/Apple-Root-CA-for-Linux** documents the Apple
+  private roots absent from Linux trust stores (Apple Root CA and G2/G3).
+
+## 82. Live Android-only probe matrix with pure-Rust headers — 2026-12-21
+
+With the pure-Rust Android Store/GrandSlam headers:
+
+- `GsService2` `o=init` with complete cpd/HTTP fields:
+  - Android client-info (`<Pixel 8> <Android;14;...> ... music/4.9.6` or
+    `Music/5.0.2... (dt:66)`): HTML 503.
+  - `gsas.apple.com`: 403.
+  - iPhone claim (`<iPhone15,2> <iPhone OS;17.4;...> akd`): HTTP 200,
+    `hsc=200`, `ec=-22410` (post-auth environment check, matching public
+    reports).
+  - `AuthKitWin/7.3` and `AuthKitWin/1` claims: HTTP 200, `ec=-22410`.
+  - `<MacBookPro18,3> <Mac OS X;26.6;...>` claim: HTTP 200, `ec=-27588`.
+- `auth.itunes.apple.com/auth/v1/native/fast`: HTTP 400.
+- Legacy `buy.itunes.apple.com/.../MZFinance.woa/wa/authenticate`: HTTP 204.
+- Store `authenticateAccount` (`auth/itunes ... /auth/v1/native`) with
+  pure-Rust SAP signature + Android Store ADI: HTTP 200, `failure 5020`
+  (wrong password dialog) — real account error, not an ADI rejection.
+  First-boot without a Store profile (Apple issues `AMD-Action::SP` on a
+  fresh identity through `authenticateAccount`) reaches the same account
+  error. Control: corrupting one MID nibble returns `AMD-Action::RP`
+  (device profile mismatch), proving Apple validates the Rust ADI.
+- Pure-Rust provisioning live: Android Store profile (272-byte secondary,
+  `profile=0xFFFFFFFFFFFFFFFF`), Android GrandSlam profile (384-byte
+  secondary, `profile=0xFFFFFFFFFFFFFFFE`, `X-Apple-I-MD` envelope v5
+  platform 4). Both stored under `0600`/`0700`.
+
+## 83. Pure-Rust Android ADI + SAP v200 + Store login implementation — 2026-12-21
+
+`perun-adi-core` now carries the dependency-free crypto (`store_crypto`:
+AES-128, SHA-1, HMAC-SHA1, RSA-2048), the live-verified Android ADI/SAP
+constant tables (`store_adi_tables`), Android Store/GrandSlam profiles and
+OTP generation (`store_adi`), the provisioning sessions (`store_provision`,
+including the 128-byte hardware seed/mixer adjustment circuits), and the
+SAP v200 session (`sap_v200`). All vectors from amcore-hiro-go/apple-auth
+are pinned as unit tests; live Android oracle parity is byte-identical at
+the reference epochs.
+
+`perun-cli` exposes `perun adi-android provision|headers|login` with
+`--state DIR`, `--gsa`, `--now`/`--epoch`. The Store lane uses Apple Root
+CA G2/G3 (assets) for the `gsd.apple.com` provisioning endpoints and the
+pinned Apple Root CA chain for `gsa.apple.com`. No Apple binary, Bionic
+linker, capture read, or native subprocess is used on this lane.

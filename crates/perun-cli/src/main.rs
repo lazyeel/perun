@@ -28,6 +28,7 @@ fn cmd_adi_android(args: &[String]) -> i32 {
     let mut email: Option<String> = None;
     let mut password: Option<String> = None;
     let mut auth_code = String::new();
+    let mut epoch_arg: Option<i64> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -48,6 +49,14 @@ fn cmd_adi_android(args: &[String]) -> i32 {
             }
             "--gsa" => gsa = true,
             "--now" => now = true,
+            "--epoch" => {
+                i += 1;
+                epoch_arg = args.get(i).and_then(|value| value.parse::<i64>().ok());
+                if epoch_arg.is_none() {
+                    eprintln!("error: --epoch needs a unix timestamp");
+                    return 2;
+                }
+            }
             "-e" | "--email" => {
                 i += 1;
                 email = args.get(i).cloned();
@@ -62,7 +71,7 @@ fn cmd_adi_android(args: &[String]) -> i32 {
             }
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: perun adi-android headers|provision|login [--state DIR] [--gsa] [--now]\n\
+                    "usage: perun adi-android headers|provision|login [--state DIR] [--gsa] [--now | --epoch SECS]\n\
                      \x20      perun adi-android login [--state DIR] -e EMAIL -p PASSWORD [--auth-code CODE]"
                 );
                 return 0;
@@ -87,15 +96,15 @@ fn cmd_adi_android(args: &[String]) -> i32 {
     };
     match command.as_str() {
         "headers" => {
-            let epoch = if now {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0)
-            } else {
-                return adi_android_headers_at(&paths, gsa, None);
-            };
-            adi_android_headers_at(&paths, gsa, Some(epoch))
+            let epoch = epoch_arg.or_else(|| {
+                now.then(|| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0)
+                })
+            });
+            adi_android_headers_at(&paths, gsa, epoch)
         }
         "provision" => adi_android_provision(&paths, gsa),
         "login" => {
@@ -229,20 +238,27 @@ fn adi_android_login(
             return 1;
         }
     };
+    // First-boot: without a Store profile, post to authenticateAccount
+    // directly and let Apple issue an AMD-Action::SP challenge, then adopt
+    // the provisioned profile (matching the native Android client).
     let store_state = match paths.load_store_state() {
-        Ok(state) => state,
+        Ok(state) => Some(state),
         Err(_) => {
-            match store::android::provision_store_profile(&http, &identity, &bag) {
-                Ok(state) => {
-                    if let Err(e) = paths.save_store_state(&state) {
+            if std::env::var_os("PERUN_ANDROID_FORCE_SP").is_some() {
+                None
+            } else {
+                match store::android::provision_store_profile(&http, &identity, &bag) {
+                    Ok(state) => {
+                        if let Err(e) = paths.save_store_state(&state) {
+                            eprintln!("error: {e}");
+                            return 1;
+                        }
+                        Some(state)
+                    }
+                    Err(e) => {
                         eprintln!("error: {e}");
                         return 1;
                     }
-                    state
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return 1;
                 }
             }
         }
@@ -265,6 +281,11 @@ fn adi_android_login(
             1
         }
         Ok(outcome) => {
+            if let Some(state) = client.store_state()
+                && let Err(e) = paths.save_store_state(state)
+            {
+                eprintln!("warning: save Store state: {e}");
+            }
             if let Err(e) = paths.save_session(&outcome.session) {
                 eprintln!("error: {e}");
                 return 1;
