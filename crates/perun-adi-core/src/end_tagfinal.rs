@@ -45,10 +45,33 @@ pub fn canonicalize_tagfinal_registers(state: &mut TagFinalState) {
     state.registers[15] = r15;
 }
 
-/// Canonicalize the entry memory measured by aggregate zero mutations:
-/// heap and the initial source/tail bytes do not affect the output and
-/// are zeroed; frame and RW are preserved.
+pub const HIGH_ADDRESS: u64 = 0x7ffff78c8000;
+pub const TAG_ADDRESS: u64 = 0x7ffff78337d5;
+
+/// Canonicalize the entry memory measured by aggregate zero mutations
+/// and read-before-write: heap and the initial source/tail bytes do not
+/// affect the output and are zeroed; the frame is reduced to its 36
+/// read-before-write bytes (qwords at `0x188`/`0x6c0` derived as
+/// `TAG_ADDRESS`/`HIGH+0x1500`); RW is reduced to the four qwords at
+/// `0x2270/0x2900/0x2a88/0x2ba0`.
 pub fn canonicalize_tagfinal_memory(state: &mut TagFinalState) {
+    let original_frame = state.frame.clone();
+    let original_data = state.data;
+    state.frame = vec![0; state.frame.len()];
+    for (lo, hi) in [
+        (0x188usize, 0x190usize),
+        (0x238, 0x240),
+        (0x470, 0x474),
+        (0x6c0, 0x6d0),
+    ] {
+        state.frame[lo..hi].copy_from_slice(&original_frame[lo..hi]);
+    }
+    state.frame[0x188..0x190].copy_from_slice(&TAG_ADDRESS.to_le_bytes());
+    state.frame[0x6c0..0x6c8].copy_from_slice(&(HIGH_ADDRESS + 0x1500).to_le_bytes());
+    state.data = [0; 0x5000];
+    for offset in [0x2270usize, 0x2900, 0x2a88, 0x2ba0] {
+        state.data[offset..offset + 8].copy_from_slice(&original_data[offset..offset + 8]);
+    }
     state.heap = [0; 0x4000];
     state.source = [0; TAGFINAL_LEN];
     state.tail = [0; TAGFINAL_LEN];

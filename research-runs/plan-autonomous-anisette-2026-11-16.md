@@ -1283,3 +1283,13 @@ needs frame/RW (heap/XMM inert), and tagfinal needs frame/RW (heap and
 initial source/tail inert). The corresponding `canonicalize_*_memory`
 functions zero the inert classes; canonical runs still match on
 **2/2 lineages**.
+
+---
+
+## 67. Middle3/tagfinal frame/RW narrowed to RBW subsets — 2026-12-20
+
+Read-before-write over the exact segments gives middle3 792 frame bytes
+in 77 ranges plus two RW qwords, and tagfinal 36 frame bytes plus four
+RW qwords. Both memory canonicalizations preserve those subsets
+(deriving layout pointer qwords in the frame) and still match on
+**2/2 lineages**.
