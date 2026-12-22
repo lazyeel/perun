@@ -19,6 +19,7 @@ mod store;
 /// perun adi-android headers   [--state DIR] [--gsa] [--now]
 /// perun adi-android provision [--state DIR] [--gsa]
 /// perun adi-android login     --state DIR -e EMAIL -p PASSWORD [--auth-code CODE]
+/// perun adi-android request   [--state DIR] <bag-key|url> [--method GET|POST] [--body-file FILE]
 /// ```
 fn cmd_adi_android(args: &[String]) -> i32 {
     let mut command: Option<String> = None;
@@ -29,10 +30,13 @@ fn cmd_adi_android(args: &[String]) -> i32 {
     let mut password: Option<String> = None;
     let mut auth_code = String::new();
     let mut epoch_arg: Option<i64> = None;
+    let mut request_target: Option<String> = None;
+    let mut request_method = "GET".to_string();
+    let mut body_file: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "headers" | "provision" | "login" => {
+            "headers" | "provision" | "login" | "request" => {
                 if command.is_some() {
                     eprintln!("error: only one subcommand may be given");
                     return 2;
@@ -69,10 +73,38 @@ fn cmd_adi_android(args: &[String]) -> i32 {
                 i += 1;
                 auth_code = args.get(i).cloned().unwrap_or_default();
             }
+            "--method" => {
+                i += 1;
+                match args.get(i).map(String::as_str) {
+                    Some("GET") | Some("POST") => {
+                        request_method = args[i].clone();
+                    }
+                    _ => {
+                        eprintln!("error: --method needs GET or POST");
+                        return 2;
+                    }
+                }
+            }
+            "--body-file" => {
+                i += 1;
+                let Some(value) = args.get(i) else {
+                    eprintln!("error: --body-file needs a path");
+                    return 2;
+                };
+                body_file = Some(value.clone());
+            }
+            other
+                if command.as_deref() == Some("request")
+                    && !other.starts_with('-')
+                    && request_target.is_none() =>
+            {
+                request_target = Some(other.to_string());
+            }
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: perun adi-android headers|provision|login [--state DIR] [--gsa] [--now | --epoch SECS]\n\
-                     \x20      perun adi-android login [--state DIR] -e EMAIL -p PASSWORD [--auth-code CODE]"
+                    "usage: perun adi-android headers|provision|login|request [--state DIR] [--gsa] [--now | --epoch SECS]\n\
+                     \x20      perun adi-android login [--state DIR] -e EMAIL -p PASSWORD [--auth-code CODE]\n\
+                     \x20      perun adi-android request [--state DIR] <bag-key|url> [--method GET|POST] [--body-file FILE]"
                 );
                 return 0;
             }
@@ -114,6 +146,12 @@ fn cmd_adi_android(args: &[String]) -> i32 {
             };
             adi_android_login(&paths, &email, &password, &auth_code)
         }
+        "request" => adi_android_request(
+            &paths,
+            request_target,
+            &request_method,
+            body_file,
+        ),
         _ => unreachable!(),
     }
 }
@@ -316,6 +354,82 @@ fn adi_android_login(
                 outcome.session.storefront
             );
             0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+fn adi_android_request(
+    paths: &store::android::AndroidPaths,
+    target: Option<String>,
+    method: &str,
+    body_file: Option<String>,
+) -> i32 {
+    let Some(target) = target else {
+        eprintln!("error: request requires a bag key or URL");
+        return 2;
+    };
+    let http = match store::android::http_new() {
+        Ok(http) => http,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let identity = match paths.load_identity() {
+        Ok(identity) => identity,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let bag = match store::android::fetch_bag(&http, &identity.user_agent) {
+        Ok(bag) => bag,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let store_state = paths.load_store_state().ok();
+    let mut session = match paths.load_session() {
+        Ok(session) => session,
+        Err(e) => {
+            eprintln!("error: not logged in ({e}); run adi-android login first");
+            return 1;
+        }
+    };
+    let body: Option<Vec<u8>> = match &body_file {
+        Some(path) => match std::fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                eprintln!("error: read body file: {e}");
+                return 1;
+            }
+        },
+        None => None,
+    };
+    let mut client = match store::android::AndroidStoreClient::new(identity, bag, store_state) {
+        Ok(client) => client,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    match client.request(&mut session, method, &target, body.as_deref()) {
+        Ok(response) => {
+            if let Err(e) = paths.save_session(&session) {
+                eprintln!("warning: save session: {e}");
+            }
+            println!("HTTP {}", response.status);
+            print!("{}", String::from_utf8_lossy(&response.body));
+            if response.status == 200 {
+                0
+            } else {
+                1
+            }
         }
         Err(e) => {
             eprintln!("error: {e}");
@@ -2039,10 +2153,11 @@ fn low_level_help(sub: &str) -> Option<&'static str> {
             "  table, without mapping it or running any guest code.\n"
         ),
         "adi-android" => concat!(
-            "usage: perun adi-android headers|provision|login [--state DIR] [--gsa] [--now]\n\n",
+            "usage: perun adi-android headers|provision|login|request [--state DIR] [--gsa] [--now]\n\n",
             "  Pure-Rust Android ADI lane (no Apple binary, no Bionic linker):\n",
             "  provision the Android Store profile and print X-Apple-AMD headers,\n",
-            "  or log in through the Store authenticateAccount endpoint.\n",
+            "  log in through the Store authenticateAccount endpoint, or send a\n",
+            "  signed Store request under the saved session.\n",
             "  --gsa selects the Android GrandSlam profile (X-Apple-I-MD).\n\n",
         ),
         "adi-windows" => concat!(

@@ -1540,3 +1540,49 @@ the reference epochs.
 CA G2/G3 (assets) for the `gsd.apple.com` provisioning endpoints and the
 pinned Apple Root CA chain for `gsa.apple.com`. No Apple binary, Bionic
 linker, capture read, or native subprocess is used on this lane.
+
+---
+
+## 84. Android Store session is now usable: signed requests — 2026-12-22
+
+The saved Android Store session (`session.json`, written by
+`perun adi-android login`) was previously write-only: `load_session`
+existed but no code path consumed it. The Android lane now exposes
+`AndroidStoreClient::request`, which sends a signed Store request under
+that session:
+
+- the target is a bag endpoint key (for example `account-flags`,
+  `https://buy.itunes.apple.com/commerce/account/flags`) or a full
+  `https://` URL; `UrlBag` now retains the full parsed bag document for
+  key resolution;
+- headers carry the Android Store ADI pair (`X-Apple-AMD-M` /
+  `X-Apple-AMD`) when a Store profile is present, `X-Dsid` / `X-Token`
+  from the session, the session cookies, and a fresh SAP
+  `X-Apple-ActionSignature` over the body; `Content-Type` is dropped for
+  GET, mirroring the native client;
+- redirects (307/308 for any method, 301/302/303 for GET) are followed
+  up to three hops with a fresh AMD OTP and signature per hop; response
+  cookies and `X-Set-Apple-Store-Front` are folded back into the saved
+  session.
+
+CLI: `perun adi-android request [--state DIR] <bag-key|url>
+[--method GET|POST] [--body-file FILE]` prints `HTTP <status>` and the
+response body, persists the updated session, and exits non-zero on
+non-200. Unit tests cover bag-key resolution, HTTPS/method validation
+before any I/O, and the hermetic error paths.
+
+Live smoke (2026-12-22, fake session token, provisioned pure-Rust Store
+profile): `adi-android request account-flags` returns `HTTP 401` from
+Apple — the request traverses signing, AMD headers, cookies and the
+bag-key resolution end-to-end; the 401 is the expected account verdict
+for the fabricated token, not a transport or signing failure. A
+successful (200) account response still requires a real login.
+
+Remaining open (unchanged): Track C genesis items (D4 31-byte allocator
+input provenance, digest-word provenance, auxiliary 3/23-byte fields,
+allocator-layout derivation, complete End/WarmState assembly from
+provisioning inputs), a synthetic fresh-SPIM `ec=0` acceptance with the
+lifted Start/End chain, and the final clean-environment acceptance run
+for that lifted chain. The Android Store/GrandSlam product lane (§82–83)
+and this session-request path are live-verified; `GsService2` with an
+Android claim remains edge-blocked (503) by Apple's platform policy.

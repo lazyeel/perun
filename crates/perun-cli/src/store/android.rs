@@ -405,7 +405,6 @@ impl AndroidPaths {
         self.write_private(&self.session_file(), body.as_bytes())
     }
 
-    #[allow(dead_code)]
     pub fn load_session(&self) -> Result<StoreSession, AndroidError> {
         let text = std::fs::read_to_string(self.session_file())
             .map_err(|e| AndroidError::Io(format!("read session: {e}")))?;
@@ -813,6 +812,19 @@ pub struct UrlBag {
     #[allow(dead_code)]
     pub sap_version: String,
     pub storefront: String,
+    /// The full parsed bag document, for resolving arbitrary endpoint keys.
+    pub raw: Json,
+}
+
+impl UrlBag {
+    /// Resolve a bag endpoint key to its URL. A full `https://` URL is
+    /// passed through unchanged.
+    pub fn endpoint(&self, target: &str) -> Option<String> {
+        if target.starts_with("https://") {
+            return Some(target.to_string());
+        }
+        bag_string(&self.raw, target)
+    }
 }
 
 fn decode_bag(body: &[u8]) -> Result<Json, AndroidError> {
@@ -933,6 +945,7 @@ impl UrlBag {
             sign_sap_setup_cert,
             sap_version,
             storefront,
+            raw: doc,
         })
     }
 }
@@ -1602,6 +1615,119 @@ impl AndroidStoreClient {
     }
 }
 
+/// An authenticated Store response.
+#[derive(Clone, Debug)]
+pub struct StoreResponse {
+    pub status: u16,
+    #[allow(dead_code)]
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl AndroidStoreClient {
+    /// Perform a signed Store request under a saved login session.
+    ///
+    /// `target` is either a full `https://` URL or a key of the Store URL
+    /// bag (for example `account-flags`). The request carries the Android
+    /// Store ADI headers (`X-Apple-AMD-M` / `X-Apple-AMD`) when a Store
+    /// profile is present, `X-Dsid` / `X-Token` from the session, the
+    /// session cookies, and a fresh SAP `X-Apple-ActionSignature` over the
+    /// body. Redirects (307/308 for any method, 301/302/303 for GET) are
+    /// followed up to three hops with a fresh signature per hop, mirroring
+    /// the Android client's behaviour. Session cookies and the storefront
+    /// header returned in the response are folded back into `session`.
+    pub fn request(
+        &mut self,
+        session: &mut StoreSession,
+        method: &str,
+        target: &str,
+        body: Option<&[u8]>,
+    ) -> Result<StoreResponse, AndroidError> {
+        if method != "GET" && method != "POST" {
+            return Err(AndroidError::Format(format!(
+                "unsupported Store request method {method:?}"
+            )));
+        }
+        let mut url = self
+            .bag
+            .endpoint(target)
+            .ok_or_else(|| AndroidError::Rejected(format!("unknown bag endpoint {target:?}")))?;
+        if !url.starts_with("https://") {
+            return Err(AndroidError::Format(format!(
+                "Store endpoint is not HTTPS: {url}"
+            )));
+        }
+        let sap = open_sap_session(&self.http, &self.identity, &self.bag)?;
+        let mut redirects = 0u32;
+        loop {
+            let request_body: &[u8] = body.unwrap_or(&[]);
+            let mut headers = self.store_headers(now_unix())?;
+            if method == "GET" {
+                headers.retain(|(name, _)| !name.eq_ignore_ascii_case("Content-Type"));
+            }
+            if !session.storefront.is_empty() {
+                for (name, value) in headers.iter_mut() {
+                    if name.eq_ignore_ascii_case("X-Apple-Store-Front") {
+                        *value = session.storefront.clone();
+                    }
+                }
+            }
+            if !session.dsid.is_empty() {
+                headers.push(("X-Dsid".to_string(), session.dsid.clone()));
+            }
+            if !session.password_token.is_empty() {
+                headers.push(("X-Token".to_string(), session.password_token.clone()));
+            }
+            let cookie = session.cookie_header(&url);
+            if !cookie.is_empty() {
+                headers.push(("Cookie".to_string(), cookie));
+            }
+            let signature = sap.sign(request_body)?;
+            headers.push((
+                "X-Apple-ActionSignature".to_string(),
+                base64_encode(&signature),
+            ));
+            let response = self.http.send(method, &url, &headers, body)?;
+            session.update_from_headers(&url, &response.headers);
+            if let Some(storefront) = response.header("x-set-apple-store-front") {
+                session.storefront = storefront.to_string();
+            }
+            let redirect = response.status == 307
+                || response.status == 308
+                || (method == "GET" && (301..=303).contains(&response.status));
+            if !redirect {
+                return Ok(StoreResponse {
+                    status: response.status,
+                    headers: response.headers,
+                    body: response.body,
+                });
+            }
+            let location = response
+                .header("location")
+                .ok_or_else(|| AndroidError::Http("redirect without location".into()))?
+                .to_string();
+            redirects += 1;
+            if redirects > 3 {
+                return Err(AndroidError::Http("too many Store redirects".into()));
+            }
+            url = if let Some(path) = location.strip_prefix('/') {
+                let authority = url
+                    .split_once("://")
+                    .map(|(_, rest)| rest.split('/').next().unwrap_or(""))
+                    .unwrap_or("");
+                format!("https://{authority}/{path}")
+            } else {
+                location
+            };
+            if !url.starts_with("https://") {
+                return Err(AndroidError::Http(format!(
+                    "unsupported redirect target {url:?}"
+                )));
+            }
+        }
+    }
+}
+
 // ---- time formatting ----
 
 fn utc_time(seconds: i64) -> String {
@@ -1793,6 +1919,53 @@ mod tests {
         let header = session.cookie_header("https://auth.itunes.apple.com/auth/v1/native");
         assert!(header.contains("itspod=42"));
         assert!(header.contains("mz_at0-1=tok"));
+    }
+
+    #[test]
+    fn bag_endpoint_resolution() {
+        let bag = UrlBag {
+            authenticate_account: "https://auth.itunes.apple.com/auth/v1/native".into(),
+            amd_finish_provisioning: "https://auth.itunes.apple.com/auth/v1/otp/1.5/finish".into(),
+            sign_sap_setup: "https://fpinit.itunes.apple.com/v1/signSapSetup".into(),
+            sign_sap_setup_cert: "https://s.mzstatic.com/sap/setupCert.plist".into(),
+            sap_version: "200".into(),
+            storefront: "143441-1,29".into(),
+            raw: Json::Object(vec![(
+                "urlBag".into(),
+                Json::Object(vec![(
+                    "account-flags".into(),
+                    Json::String("https://buy.itunes.apple.com/commerce/account/flags".into()),
+                )]),
+            )]),
+        };
+        assert_eq!(
+            bag.endpoint("account-flags").as_deref(),
+            Some("https://buy.itunes.apple.com/commerce/account/flags")
+        );
+        assert_eq!(
+            bag.endpoint("https://example.apple.com/x").as_deref(),
+            Some("https://example.apple.com/x")
+        );
+        assert_eq!(bag.endpoint("no-such-key"), None);
+        let identity = AndroidIdentity::from_android_id("0123456789abcdef").unwrap();
+        let mut client = AndroidStoreClient::new(identity, bag, None).unwrap();
+        let mut session = StoreSession {
+            dsid: "123".into(),
+            password_token: "tok".into(),
+            storefront: "143441-1,29".into(),
+            guid: "GUID".into(),
+            store_guid: "GUID".into(),
+            cookies: Vec::new(),
+        };
+        // Unknown keys and non-HTTPS targets are rejected before any I/O.
+        let err = client
+            .request(&mut session, "GET", "no-such-key", None)
+            .unwrap_err();
+        assert!(matches!(err, AndroidError::Rejected(_)), "{err:?}");
+        let err = client
+            .request(&mut session, "DELETE", "account-flags", None)
+            .unwrap_err();
+        assert!(matches!(err, AndroidError::Format(_)), "{err:?}");
     }
 
     #[test]
