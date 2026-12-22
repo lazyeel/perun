@@ -1607,3 +1607,54 @@ capture. The `end_chain_corpus` gate reproduces every stage output
 on **2/2 lineages**. Remaining for complete End/WarmState genesis: the
 pretail entry state (including its 544-byte source), the inter-circuit
 glue regions, the tag-final -> final4 region, and WarmState assembly.
+
+---
+
+## 86. Digest prologue lifted; cold CPIM needs no digest bundle — 2026-12-22
+
+`digest_prologue` now executes the measured segment from the tenth
+mixer-round entry (record 22914 of the unified digest traces) to the
+digest-stage entry at `0xFBDDE`: 52,315 executed instructions, 1,388
+unique PCs, no conditional branches or calls, decomposed by
+`tools/transpile_digest_prologue.py` into exact periodic loops asserted
+to reconstruct the full PC stream. Two structural findings matter:
+
+- The native tenth mixer round diverges from the round pattern at
+  record 23220 (after 306 pattern-identical instructions) and exits to
+  the prologue at 23235; running ten identical Rust rounds produces the
+  correct depot but the wrong exit state. The linked chain therefore
+  runs nine rounds (`mixer::execute_rounds(9)`) and lets the prologue
+  segment (which contains the divergent prefix and completes body A in
+  the depot) derive the eight digest channel words. The 200-byte aux
+  buffer is segment-local scratch, proven write-before-read by the
+  transpiler census, so it starts zeroed.
+- Shared static page `0x184000` is runtime-relocated: its ELF image
+  bytes are zero where the loaded runtime holds pointer words
+  (qword at +0x4c8: image `0x0`, runtime `0x800020cf7dc2`). The
+  transpiler substitutes runtime-captured bytes for mixer-shared pages
+  from `mixer_tables.rs`.
+
+With the prologue wired into `start::generate_cpim_from_cold_state`,
+the cold gate still diverged on exactly four mixer-entry frame slots
+(284-byte prologue frame RBW; 280 bytes matched through genesis). All
+four are produced by the unlifted external dispatcher region between
+the post-planter circuits and the first mixer read (cold-trace writers
+at RVAs `0xdd511`/`0xdd798`/`0xdd81a`/`0xdd83b`, a region that also
+performs external calls), and all four values are input-independent
+across the a5/seq digest lineages and the cold unified capture:
+`[rbp-0x11a8]=RBP-0x44c0` (RSP+0x10), `[rbp-0x3f8]=0x7ffff78c2100`
+(aux allocator address), `[rbp-0x68]=0x128fae56`,
+`[rbp-0x2fc]=0x45e5a5a2`. `apply_mixer_entry_frame_slots` derives them
+at that boundary; RSP itself is restored to `RBP-0x44d0` at genesis
+(the canonical zeroing otherwise corrupts RSP-derived slots).
+
+Result: `cold_heap_chain` reports **complete CPIM=2/2** through
+generated fields -> genesis -> planter -> nine rounds -> prologue ->
+digest stage, with no digest-bundle inputs, and the standalone
+prologue gate reproduces the full native final GP/frame/depot/aux state
+on 2/2 lineages. Remaining boundaries (unchanged in kind): D4 31-byte
+input generator upstream of the cold heap fields, earlier cold-field
+dynamic state beyond the measured genesis subsets, complete
+End/WarmState genesis (pretail entry state, inter-circuit glue,
+tag-final -> final4 region), fresh-SPIM synthetic `ec=0`, and the
+final clean-environment acceptance.

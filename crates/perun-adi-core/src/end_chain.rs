@@ -122,6 +122,8 @@ mod tests {
 
     #[test]
     fn header_is_the_fixed_end_prefix() {
+        assert_eq!(TAG_FRAME_LEN, 0x700);
+        assert_eq!(TAIL_FRAME_LEN, 0x500);
         let header = crate::end_header::end_header();
         assert_eq!(header.len(), crate::end_header::END_HEADER_LEN);
     }

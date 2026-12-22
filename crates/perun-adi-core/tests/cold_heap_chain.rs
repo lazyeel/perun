@@ -11,7 +11,6 @@ use perun_adi_core::cold_stages::{
     canonicalize_cold_f8_registers, transform_cold_d4, transform_cold_f8, ColdStageState, COLD_LEN,
     FRAME_LEN as COLD_FRAME_LEN, INPUT_LEN,
 };
-use perun_adi_core::digest::DigestInputs;
 use perun_adi_core::end_source32a::{
     canonicalize_source32a_memory, canonicalize_source32a_registers, transform_source32a,
     Source32aState,
@@ -311,27 +310,6 @@ fn mixer_state(bytes: &[u8]) -> MixerGenesisState {
         heap: bytes[heap_at..depot_at].try_into().unwrap(),
         depot: bytes[depot_at..data_at].try_into().unwrap(),
         data: bytes[data_at..].try_into().unwrap(),
-    }
-}
-
-fn digest_inputs(bytes: &[u8]) -> DigestInputs {
-    const STATE_LEN: usize = 128 + MIXER_FRAME_LEN + DEPOT_LEN;
-    assert!(bytes.len() >= STATE_LEN);
-    let frame = &bytes[128..128 + MIXER_FRAME_LEN];
-    let word = |displacement: usize| {
-        let at = 0x5000 - displacement;
-        u64::from_le_bytes(frame[at..at + 8].try_into().unwrap()) as u32
-    };
-    let registers = registers(bytes);
-    DigestInputs {
-        a0: registers[2] as u32,
-        a4: registers[3] as u32,
-        a8: word(0xc0),
-        ac: registers[14] as u32,
-        b0: word(0xb8),
-        b4: word(0x40),
-        b8: word(0x68),
-        bc: registers[8] as u32,
     }
 }
 
@@ -839,8 +817,14 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
             "{case}: canonical GP ABI -> body-A diverged"
         );
 
-        if root.join(format!("{case}.digest.bin")).exists() {
-            let digest = digest_inputs(&load("digest"));
+        if let Some(prologue_root) =
+            std::env::var_os("PERUN_DIGEST_PROLOGUE_DIR").map(PathBuf::from)
+        {
+            // The eight digest channel words and the completed body A are
+            // derived by the lifted digest prologue (nine rounds + prologue);
+            // the private bundle only gates that the corpus is present.
+            let _bundle =
+                std::fs::read(prologue_root.join(format!("{case}.bin"))).expect("prologue bundle");
             let actual_cpim = generate_cpim_from_cold_state(ColdStartInputs {
                 spim: spim.clone(),
                 entropy,
@@ -848,7 +832,6 @@ fn generated_cold_heap_feeds_the_complete_same_process_mixer_chain() {
                 mixer: mixer_state(&load("pre")),
                 fields: fields.clone(),
                 epoch,
-                digest,
             });
             assert!(
                 actual_cpim.as_slice() == cpim.as_slice(),

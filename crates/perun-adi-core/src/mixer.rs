@@ -8,7 +8,7 @@
 //! contains no capture reads, native code or libc calls, and returns all 160
 //! body-A bytes.
 
-pub use crate::mixer_core::{body_a, InvalidMixerFrame, MixerState};
+pub use crate::mixer_core::{body_a, execute_rounds, InvalidMixerFrame, MixerState};
 
 #[cfg(test)]
 mod tests {

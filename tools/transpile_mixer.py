@@ -271,6 +271,19 @@ fn alu_rol(bits: u32, a: u64, b: u64) -> u64 {
     if n == 0 { a } else { ((a << n) | (a >> (bits - n))) & mask(bits) }
 }
 
+/// Execute `rounds` mixer rounds over `state`, leaving the GP/frame/heap/
+/// depot state at that round boundary. The digest prologue diverges from
+/// the round pattern during the tenth round (record 23220 of the unified
+/// digest traces), so the linked cold chain needs the nine-round boundary
+/// state; `body_a` remains the ten-round depot shortcut.
+pub fn execute_rounds(state: &mut MixerState, rounds: usize) {
+    let mut core = MixerCore::new(state);
+    for _ in 0..rounds {
+        round_core(&mut core);
+    }
+    core.finish(state);
+}
+
 /// Execute ten independent iterations of the same measured round circuit and
 /// return the complete 160-byte body-A depot.
 pub fn body_a(state: &mut MixerState) -> [u8; 160] {

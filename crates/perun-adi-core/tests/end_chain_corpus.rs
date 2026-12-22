@@ -45,6 +45,7 @@ fn load_pretail(path: &Path) -> (PretailState, [u8; PRETAIL_LEN]) {
     )
 }
 
+#[allow(clippy::type_complexity)]
 fn load_tail_boundary(path: &Path) -> ([u64; 16], Vec<u8>, [u8; 0x4000], [u8; 0x5000]) {
     let bytes = std::fs::read(path).expect("read private End tail bundle");
     let frame_end = 128 + 0x500;
@@ -59,6 +60,7 @@ fn load_tail_boundary(path: &Path) -> ([u64; 16], Vec<u8>, [u8; 0x4000], [u8; 0x
     )
 }
 
+#[allow(clippy::type_complexity)]
 fn load_round_boundary(
     path: &Path,
 ) -> (
