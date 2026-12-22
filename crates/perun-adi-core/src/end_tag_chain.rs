@@ -28,6 +28,9 @@ pub struct TagChainOutput {
     pub state: TagFinalState,
     /// The 16-byte tag produced by the final serializer.
     pub tag: [u8; 16],
+    /// XMM register file after middle3 (carried into later End stages);
+    /// `TagFinalState` itself does not capture XMM.
+    pub xmm: [[u8; 16]; 16],
 }
 
 /// Execute the complete measured tag chain.
@@ -78,6 +81,7 @@ pub fn transform_tag_chain(round: &mut TagRoundState, initial_tag: [u8; 16]) -> 
         tag: middle2.tag,
     };
     transform_tag_middle3(&mut middle3);
+    let xmm = middle3.xmm;
 
     let mut state = TagFinalState {
         registers: middle3.registers,
@@ -94,5 +98,6 @@ pub fn transform_tag_chain(round: &mut TagRoundState, initial_tag: [u8; 16]) -> 
         round_b,
         state,
         tag,
+        xmm,
     }
 }

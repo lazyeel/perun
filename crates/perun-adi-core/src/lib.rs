@@ -98,6 +98,7 @@ mod digest_stage_core;
 mod digest_stage_tables;
 pub mod early_series;
 pub mod early_zone;
+pub mod end_chain;
 pub mod end_final4;
 mod end_final4_core;
 mod end_final4_tables;

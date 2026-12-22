@@ -1586,3 +1586,24 @@ lifted Start/End chain, and the final clean-environment acceptance run
 for that lifted chain. The Android Store/GrandSlam product lane (§82–83)
 and this session-request path are live-verified; `GsService2` with an
 Android claim remains edge-blocked (503) by Apple's platform policy.
+
+---
+
+## 85. Linked End chain assembled — 2026-12-22
+
+`end_chain::transform_end_chain` now runs pre-tail -> tail -> tag-round ->
+complete tag chain as one library entry over explicit semantic state.
+The genuinely chained handoff is the pre-tail `tail` buffer (544-byte
+output plus the 16 chaining bytes at `tail[0x220..0x230]`, byte-identical
+to the tail entry buffer on both flat lineages). The register/frame/
+heap/RW files at the tail and tag-round entries are measured boundary
+inputs (`EndChainBoundary`): the glue regions between the lifted
+circuits recompute them in the native flow (pre-tail exit vs tail entry
+differ in 516 frame bytes, 8167 heap bytes and every GP register except
+RBP on case1), so they are not claimed as derived. `TagChainOutput`
+also carries the post-middle3 XMM file, which `TagFinalState` does not
+capture. The `end_chain_corpus` gate reproduces every stage output
+(pretail, tail, both tag-round buffers, tag-final tag, fixed header)
+on **2/2 lineages**. Remaining for complete End/WarmState genesis: the
+pretail entry state (including its 544-byte source), the inter-circuit
+glue regions, the tag-final -> final4 region, and WarmState assembly.
