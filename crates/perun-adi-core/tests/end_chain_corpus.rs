@@ -8,7 +8,9 @@
 //! pre-tail tail buffer is the one genuinely chained handoff. Every
 //! stage output is compared against its native expected value.
 
-use perun_adi_core::end_chain::{transform_end_chain, EndChainBoundary};
+use perun_adi_core::end_chain::{
+    assemble_provisioning_state, transform_end_chain, EndChainBoundary,
+};
 use perun_adi_core::end_header::end_header;
 use perun_adi_core::end_pretail::{
     PretailState, PRETAIL_LEN, PRETAIL_SOURCE_LEN, PRETAIL_STATE_LEN,
@@ -115,6 +117,13 @@ fn load_middle0_tag(path: &Path) -> [u8; 16] {
     bytes[state_len - 16..state_len].try_into().unwrap()
 }
 
+fn load_final4_word(path: &Path) -> [u8; 4] {
+    let bytes = std::fs::read(path).expect("read private final4 bundle");
+    const STATE_LEN: usize = 128 + 256 + 0x700 + 40;
+    assert_eq!(bytes.len(), 2 * STATE_LEN + 4);
+    bytes[2 * STATE_LEN..].try_into().unwrap()
+}
+
 fn load_tagfinal_expected(path: &Path) -> [u8; 16] {
     let bytes = std::fs::read(path).expect("read private tag-final bundle");
     let tail_end = 128 + 0x700 + 0x4000 + 0x5000 + 32;
@@ -191,6 +200,28 @@ fn end_chain_matches_linked_native_outputs() {
             "{case}: tag-chain tag diverged in chain"
         );
         assert!(output.header == end_header(), "{case}: header mismatch");
+
+        // Full 617-byte assembly vs the native post-End snapshot, when the
+        // snapshot corpus is configured (final4 word is the measured
+        // boundary input of the assembly).
+        if let Some(header_root) = std::env::var_os("PERUN_END_HEADER_DIR").map(PathBuf::from) {
+            let Some(final4_root) = std::env::var_os("PERUN_END_FINAL4_DIR").map(PathBuf::from)
+            else {
+                eprintln!("PERUN_END_FINAL4_DIR unset -- skipping 617-byte assembly assert");
+                continue;
+            };
+            let snapshot =
+                std::fs::read(header_root.join(format!("{case}.bin"))).expect("native state");
+            assert_eq!(snapshot.len(), 617);
+            let final_word = load_final4_word(&final4_root.join(format!("{case}.bin")));
+            let assembled =
+                assemble_provisioning_state(&output.tail_output, &output.tag_chain.tag, final_word);
+            assert!(
+                assembled.as_slice() == snapshot.as_slice(),
+                "{case}: assembled 617-byte provisioning state diverged"
+            );
+            eprintln!("{case}: assembled 617-byte provisioning state matched");
+        }
     }
     eprintln!("linked End chain: pretail -> tail -> tag-round -> tag chain matched on 2 states");
 }

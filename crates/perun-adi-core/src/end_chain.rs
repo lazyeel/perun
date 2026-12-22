@@ -61,6 +61,29 @@ pub struct EndChainBoundary {
     pub initial_tag: [u8; 16],
 }
 
+/// Length of the assembled native provisioning state.
+pub const END_STATE_LEN: usize = 0x35 + TAIL_LEN + 16 + 4;
+
+/// Assemble the 617-byte native provisioning state from the fixed header,
+/// the tail output, the tag-chain tag and the final-four word (the last
+/// producer in the native flow, whose own input genesis remains a
+/// boundary; see module docs). Layout verified byte-for-byte against
+/// post-End snapshots on both flat lineages:
+/// `header[0..0x35] | tail[0x35..0x255] | tag[0x255..0x265] | final4[0x265..0x269]`.
+pub fn assemble_provisioning_state(
+    tail_output: &[u8; TAIL_LEN],
+    tag: &[u8; 16],
+    final_word: [u8; 4],
+) -> [u8; END_STATE_LEN] {
+    let mut state = [0u8; END_STATE_LEN];
+    state[..crate::end_header::END_HEADER_LEN].copy_from_slice(&crate::end_header::end_header());
+    let tag_at = crate::end_header::END_HEADER_LEN + TAIL_LEN;
+    state[crate::end_header::END_HEADER_LEN..tag_at].copy_from_slice(tail_output);
+    state[tag_at..tag_at + 16].copy_from_slice(tag);
+    state[tag_at + 16..].copy_from_slice(&final_word);
+    state
+}
+
 /// Output of the linked End chain over one explicit initial state.
 pub struct EndChainOutput {
     /// Pre-tail circuit output (544 bytes).

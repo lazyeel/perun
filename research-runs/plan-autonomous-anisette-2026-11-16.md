@@ -1658,3 +1658,47 @@ dynamic state beyond the measured genesis subsets, complete
 End/WarmState genesis (pretail entry state, inter-circuit glue,
 tag-final -> final4 region), fresh-SPIM synthetic `ec=0`, and the
 final clean-environment acceptance.
+
+---
+
+## 87. 617-byte End assembly verified; D4 generator structure measured — 2026-12-22
+
+`end_chain::assemble_provisioning_state` assembles the native
+617-byte provisioning state as
+`header[0..0x35] | tail_output[0x35..0x255] | tag[0x255..0x265] | final4[0x265..0x269]`.
+The layout was verified byte-for-byte against post-End snapshots on
+both flat lineages (case1 = tb-end1 snapshot, sha256 prefix
+`16c6379c3864`): assembled == native snapshot 617/617 on **2/2**. The
+final-four word remains the measured boundary input of the assembly
+(its producer circuit is lifted; the tag-final -> final4 glue region
+and pretail entry genesis — source buffer, heap reads, boundary
+register/memory files — remain open, as does WarmState derivation from
+provisioning inputs beyond the already-lifted warm-source circuit).
+
+D4 input generator structure now measured in the cold unified trace:
+the per-byte writer at RVA `0xa5cf6` (`mov %sil,(%r11,%rcx,1)` after
+`esi=r14d; xor $0x3063cfe3; shr %cl; sub/and/add/xor` mixing) executes
+in sessions of eight 4-byte groups. Each group is preceded by an
+identical 27,666-instruction generation segment (456 unique PCs, no
+conditional branches; period 27,805 records between writer hits,
+verified PC-identical across all intervals of session 1), so one word
+generation is a single straight-line periodic circuit like the mixer
+round. Four call sites occur inside the period (RVAs `0x5920a`,
+`0xa5e1c`, `0xa692e`, `0x182505`) plus push/pop, both needing emitter
+support. The D4 session is the second one (writer hits from record
+762282; the seven words feeding the 31-byte input start at record
+790087 and end at the copy loop at records 957163..957354). Lifting
+the generation period and mapping its session-entry state to the
+cold-chain state produced by the already-lifted source32 stages
+remains the next step; until then `ColdHeapFields` (including the D4
+31-byte input) stay explicit genesis inputs.
+
+Clean-environment acceptance for the current lifted state: full
+workspace tests pass with an empty environment (no `PERUN_*` vars;
+private gates skip cleanly), Clippy `-D warnings` is green, and the
+private gates pass together — `cold_heap_chain` (complete CPIM 2/2 via
+the prologue), `digest_prologue_corpus` (2/2 full final state),
+`end_chain_corpus` (all stage outputs plus assembled 617-byte state,
+2/2). A fresh-SPIM synthetic provisioning attempt (`ec=0`) is still
+blocked by the two genesis boundaries above (D4 generator period and
+End/WarmState entry genesis); no such attempt is claimed.
