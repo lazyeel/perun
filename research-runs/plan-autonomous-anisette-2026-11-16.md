@@ -1912,3 +1912,34 @@ checkpoint) -> interleaved gen groups through source32/D4/F8 to
 record 2177636 -> pre-planter checkpoint. Remaining genesis gaps:
 gap0 entry state, the interleaved post-s3 region segment boundaries,
 allocator sequences at gapA/segD entries, and End entry capture.
+
+---
+
+## 95. Third generator session lifted — 2026-12-23
+
+`gen_s3` executes records 1559528..1839946 (280,418 instructions,
+1,161 unique in-image PCs, identical stream on both lineages): ten
+identical 27,805-record generation periods (the same circuit family
+as the D4 generator sessions, with the in-image callee calls at
+0xa5e1c/0xa692e modeled as push/pop), then a transition tail with one
+Bionic `malloc` call returning the cold buffer pointer
+`0x7ffff78a22a0` (explicit allocator sequence of length 1), an
+in-image call into the source32a region, and the entry to the
+source32a checkpoint. One conditional branch executes once in the
+tail. New emitter support: full 32/64-bit `mul`. Entry RBW recovery
+uses the full seg_c suite (RMW chains, cmp/test look-ahead, deferred
+cmp backward resolution, push/pop slot recovery).
+
+Gate: final GP == trace GP at the source32a entry and the cold
+buffer tail == source32a checkpoint bundle `tail`, on **2/2
+lineages**. Checkpoint bundle GP/frame are dump-shifted (-0x30 RBP,
+few records late) relative to the trace, so frame scratch bytes
+below the main frame in the dump window are not compared.
+
+Chain status: gap0 (unlifted) -> gen s1 -> gapA -> gen s2 -> segA ->
+segB -> segC -> segD -> gen s3 -> source32a checkpoint -> [interleaved
+region: source32a/b/c, D4, source60 circuits (lifted, bundle-gated)
+with further generator groups at records 1981931..2177636] -> F8 ->
+pre-planter checkpoint. Remaining: gap0 entry genesis, the
+interleaved-region segment boundaries between the checkpoint
+circuits, allocator sequences, and End entry capture.
