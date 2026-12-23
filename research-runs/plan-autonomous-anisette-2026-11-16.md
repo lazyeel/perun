@@ -1738,3 +1738,36 @@ in-image (8,895 unique PCs, 4 conditional PCs, 16 call/ret PCs) and
 is the next liftable segment. `ColdHeapFields` stay explicit until
 gap0/gapA entry genesis lands; the generator circuit itself is now
 closed over its explicit entry state.
+
+---
+
+## 89. GapA external-call semantics; End pretail provenance scoping — 2026-12-23
+
+GapA (records 627633..734616, between generator sessions) has an
+identical PC stream on both lineages, but its 16 dynamic calls are all
+indirect and external: eight `call [rbp-0x168]` allocator calls (96
+records each, Bionic-side body at `0x4fd630`-relative PCs) returning
+arena pointers in `0x7ffff78c8100..0x7ffff78ca400` with a bumped
+counter in RDX (4..11), and eight `call r14` register-buffer calls
+(115 records each, r14 = `0x7ffff7b76600`) returning status codes
+0xc..0x13 while shuffling RDX/RSI by +-1. The four conditional
+branches in the segment each execute exactly once (records
+82..112). Faithfully lifting gapA therefore requires modeling the
+external allocator's exact slot reuse (returned pointers are not a
+simple bump sequence: a400, 8b00, 8100, 9500, 9a00, 9000, 8600, 9f00)
+and the register-buffer call semantics, not just straight-line
+transpilation; gapA is deferred until those semantics are identified
+from the call effects. Gap0 (records 0..405193) remains wrapper/libc
+region (36,060 unique PCs, 250 conditional PCs) and is not
+straight-line liftable.
+
+End pretail provenance scoping: existing captures do not cover the
+pretail entry genesis — `tb-end-matrix2-end1/end.trace.bin` starts at
+the tag-round entry `0x149170`, and `pretail.trace.bin` captures start
+at the pretail block itself (75,002 records). Deriving the pretail
+entry state (544-byte source at `0x7ffff7833800`, heap, frame) from
+ProvisioningEnd inputs requires a new full-End oracle capture from
+the `uv5t6nhkui` entry with checkpoint dumps at the pretail boundary,
+after which the segment can be censused like the other lifts. The
+617-byte assembly (§87) and all downstream End circuits are already
+closed over that boundary.
