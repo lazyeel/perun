@@ -1943,3 +1943,38 @@ with further generator groups at records 1981931..2177636] -> F8 ->
 pre-planter checkpoint. Remaining: gap0 entry genesis, the
 interleaved-region segment boundaries between the checkpoint
 circuits, allocator sequences, and End entry capture.
+
+---
+
+## 96. Interleaved region mapped (source32a checkpoint -> pre-planter) — 2026-12-23
+
+Record map between the source32a checkpoint (1839946) and the
+pre-planter checkpoint (2320554), PC stream identical between
+lineages where checked:
+
+- 1839946..1948678 (0x14 region): source32a entry (0x1402fe, lifted
+  `end_source32a`), source32b entry (0x140c66 at 1842191, lifted
+  `end_source32b`), source32c entry (0x148936 at 1944719, lifted
+  `start_source32c` passes). Between b-entry and c-entry there are
+  ~8 chunks of ~12k records starting at 0x143bde, 0x1447b4,
+  0x144a88, 0x144ec8, 0x145387, 0x14559b, 0x1457a8, 0x1459df — only
+  the first matches a lifted core's entry site; the rest are
+  unlifted passes/glue whose effects fall outside the projected
+  subsets the existing gates assert.
+- 1949629..1953514 (0xc region): source32c tail, D4 entry (1950122,
+  lifted `cold_d4`), source60 entry (1950547, lifted
+  `end_source60`).
+- 1954402..2177384: eight generator periods (0xa5e21 runs of 27,415
+  records) interleaved in order with the source60 tail, F8 entry
+  (2065632, lifted `cold_f8` at 0xcff1a) between periods 4 and 5.
+- 2177854..2320554 (0xd region, ~142k records): unlifted dispatcher
+  chunk ending at the pre-planter checkpoint (0xdd511 at 2320554);
+  its tail writes the mixer-entry frame slots derived in SS86.
+
+Remaining lifts in flow order: the ~8 unlifted 0x14 chunks between
+source32b and source32c entries, the small transitions between
+checkpoint circuits (c-mid->D4, D4->source60), the fourth generator
+session periods (same circuit as gen s1/s2/s3 allowlist, entry
+states after source60/F8), and the 0xd dispatcher chunk. Gap0
+(wrapper/libc region before session1) and End entry capture remain
+the deepest boundaries.
