@@ -2001,3 +2001,16 @@ chunk6 (0x14559b) -> chunk7 (0x1457a8) -> chunk8 (0x1459df) ->
 source32c entry checkpoint. Each remaining chunk follows the same
 lift pattern (small, mostly straight-line, occasional malloc/free
 stubs at chunk tails).
+
+---
+
+## 98. Chunk2 lifted — 2026-12-23
+
+`chunk2` executes records 1863441..1878237 (14,796 instructions, 165
+unique in-image PCs): the same pass shape as chunk1 (table->arena
+transform ending with malloc), malloc modeled with its observed
+rdx/rdi clobbers. Gate: final GP == trace GP at chunk3 entry on
+**2/2 lineages**. Remaining chunks 3-8 follow at records 1878237,
+1884286, 1891731, 1905984, 1918702, 1931682 (anchors 0x144a88,
+0x144ec8, 0x145387, 0x14559b, 0x1457a8, 0x1459df) to the source32c
+checkpoint at 1944719.
