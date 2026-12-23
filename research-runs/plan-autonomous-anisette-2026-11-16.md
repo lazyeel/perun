@@ -1886,3 +1886,29 @@ segB -> segC -> segD (0xb/0xc regions, records
 1428633..1559528) -> gen s3 (10 periods) -> source32a checkpoint,
 with further gen groups interleaved through the source32/D4/F8
 region up to record 2177636.
+
+---
+
+## 94. Segment D lifted — 2026-12-23
+
+`seg_d` executes records 1428633..1559665 (131,032 instructions,
+9,691 unique in-image PCs plus external span PCs excluded as stubs;
+identical stream on both lineages): the 0xb/0xc-region chunk between
+segment C and the third generator session. It contains eight Bionic
+`malloc` calls and eight `free` calls (same slot/function-pointer
+identities as gapA; malloc modeled by the explicit pointer sequence,
+free as no-op), one in-image generator-callee call, and two
+256-iteration conditional loops (`je` sites at 0xc7937/0xc8462, each
+executed 256 times) emitted on the measured path via exact-period
+decomposition (255 identical iterations + traced exit). `movdqu`
+needed emitter support alongside `movdqa`. Entry RBW recovered:
+frame 198B, arena 84B, table 2792B (with following-session
+pass-through merge), heap64 16B, input_buf 8B. Gate: final GP ==
+trace GP at the third session entry on **2/2 lineages**.
+
+Chain status: gap0 (unlifted) -> gen s1 -> gapA -> gen s2 -> segA ->
+segB -> segC -> segD -> gen s3 (10 periods to the source32a
+checkpoint) -> interleaved gen groups through source32/D4/F8 to
+record 2177636 -> pre-planter checkpoint. Remaining genesis gaps:
+gap0 entry state, the interleaved post-s3 region segment boundaries,
+allocator sequences at gapA/segD entries, and End entry capture.
