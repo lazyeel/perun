@@ -2100,3 +2100,38 @@ unlifted chunks in this region: the source60->F8 transitions and the
 generator session 4 periods (the generator circuit is already lifted
 in gen_s3; reuse for session 4 needs entry-state mapping), and the
 0xd dispatcher chunk before the pre-planter checkpoint.
+
+---
+
+## 103. Source60 -> generator4 transition lifted; clock boundary modeled — 2026-12-23
+
+`preg4` executes records 1953047..1954330 (1,283 instructions, 532
+unique in-image PCs): from the end of the source60 circuit (last
+`0xcddf5` store at 1953025 + epilogue) to just before the in-image
+callee call at 0xa5e1c that enters the first generator-4 period. Two
+boundaries are modeled:
+
+- The sole Bionic `clock_gettime` call (slot `[rbp-0xb68]`, `rdi`
+  points to a caller timespec at `rbp-0x44a0`, `rsi=0`) is modeled by
+  `stub_clock_gettime`: writes the explicit frozen `clock_sec`
+  (tv_sec = 1794997800, the freeze epoch; tv_nsec = 0) into the caller
+  buffer and returns 0 in RAX. Verified by post-call RBW analysis: only
+  RAX is read before being rewritten; the rcx/r11 clobbers are dead.
+  The kernel later reads the tv_sec from the timespec and mixes it into
+  a frame slot (`[rbp-0x1358]`), confirming the frozen-time boundary is
+  real and explicit (no time value is baked into the core).
+- The in-image callee call at 0xa5e1c is left outside this segment
+  (segment ends at 1954330, right before it); the next segment starts
+  at that call (span modeled push/pop as in the generator segments).
+
+Entry RBW: frame 88B, table 732B, depot_src 12B, input_buf 8B; frame
+window is RBP-anchored (`RBP-0x4500`, length 0x4500+0x50; stack range
+`rbp-0x44a0..rbp`). No conditional branches. Gate: final GP == trace
+GP at segment end on **2/2 lineages**.
+
+Flow covered by lifted circuits through preg4: ... -> postd4 ->
+source60 (bundle-gated circuit) -> preg4 -> generator-4 period entry.
+Remaining in this region: the generator-4 periods interleaved with
+the F8 entry (the generator circuit is already lifted; needs
+entry-state chaining), source60->F8 transitions, the F8->pre
+transition, and the 0xd dispatcher chunk before pre-planter.
