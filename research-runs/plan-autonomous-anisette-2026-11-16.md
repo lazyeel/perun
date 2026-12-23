@@ -2014,3 +2014,20 @@ rdx/rdi clobbers. Gate: final GP == trace GP at chunk3 entry on
 1884286, 1891731, 1905984, 1918702, 1931682 (anchors 0x144a88,
 0x144ec8, 0x145387, 0x14559b, 0x1457a8, 0x1459df) to the source32c
 checkpoint at 1944719.
+
+---
+
+## 99. Chunks 3-7 after source32b lifted — 2026-12-23
+
+`chunk_n::chunk3..chunk7` lift the five repeated table->arena passes
+after source32b (records 1878237..1931682; 6,049/7,445/14,253/12,718/
+12,980 instructions, each ending with a Bionic malloc call modeled
+with its observed pointer plus rdx/rdi clobbers). All five are small
+SSE-table transforms; the census gained one extension, now in the
+chunk transpilers: an SSE load whose XMM value never reaches a GP
+extraction is resolved by the same backward last-writer scan used for
+deferred cmp bytes (here the byte at `[rbp-0x1c8]` feeds a SIMD
+cascade). Gates pass on **2/2 lineages** for all five chunks. Chunk 8
+(records 1931682..1944719, entry 0x1459df, 3092 unique PCs, no calls,
+`arena`+`cold` reads, `arena` writes) is the last chunk before the
+source32c checkpoint.
