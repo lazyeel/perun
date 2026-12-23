@@ -1978,3 +1978,26 @@ session periods (same circuit as gen s1/s2/s3 allowlist, entry
 states after source60/F8), and the 0xd dispatcher chunk. Gap0
 (wrapper/libc region before session1) and End entry capture remain
 the deepest boundaries.
+
+---
+
+## 97. Chunk1 after source32b lifted — 2026-12-23
+
+`chunk1` executes records 1851961..1863441 (11,480 instructions, 674
+unique PCs, identical stream on both lineages): the first unlifted
+pass after the source32b circuit, ending with a Bionic `malloc` call
+(slot `[rbp-0x88]`, 0x404 bytes) whose arena pointer feeds the next
+chunk. Because the segment ends exactly at the malloc return point,
+the stub also reproduces the observed caller-saved clobbers
+(`rdx`/`rdi` at the return record; only indices 3/5 diverged without
+them). No conditional branches; entry RBW is small (frame 52B, table
+8B). Gate: final GP == trace GP at the following chunk entry on
+**2/2 lineages**.
+
+Chain status: ... -> gen s3 -> source32a (lifted) -> source32b
+(lifted) -> chunk1 -> chunk2 (0x1447b4, records 1863441..1878237)
+-> chunk3 (0x144a88) -> chunk4 (0x144ec8) -> chunk5 (0x145387) ->
+chunk6 (0x14559b) -> chunk7 (0x1457a8) -> chunk8 (0x1459df) ->
+source32c entry checkpoint. Each remaining chunk follows the same
+lift pattern (small, mostly straight-line, occasional malloc/free
+stubs at chunk tails).
