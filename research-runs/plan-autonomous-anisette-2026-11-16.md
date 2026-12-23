@@ -1835,3 +1835,29 @@ session1 -> gapA -> gen session2 -> segment A -> segment B
 (0xb/0xc regions) -> gen session3 (10 periods before source32a) ->
 source32a checkpoint. Remaining lifts are segments B, C, D in that
 order, then the interleaved gen/source32/D4/F8 region.
+
+---
+
+## 92. Segment B lifted (sub-frame segment) — 2026-12-23
+
+`seg_b` executes records 1133417..1199998 (66,581 instructions, 983
+unique PCs, identical stream on both lineages). The segment executes
+inside a callee frame entered during segment A (entry RBP is the
+callee frame pointer, RSP-derived stack range is a 0x414-byte window
+`[RSP-0x60, RSP+0x3b4]`); the core frame window is therefore anchored
+at entry RSP (`RSP-0x800`, length 0x1000) rather than RBP. One
+in-image call (push/pop modeled), four one-time conditional branches
+(shared dispatcher code with segment A), 31 unique `div` sites
+(32-bit, u128 quotient/remainder). Two census extensions were needed
+and are now part of the seg_b transpiler: read-modify-write entry
+bytes are recovered by inverting the transform chain from the first
+subsequent plain load, and `cmp`/`test` entry bytes are recovered by
+look-ahead to the first flag consumer's observed outcome (only
+exact-equality outcomes resolve). A saved-RBP slot pushed before the
+segment and popped at its callee epilogue is recovered from the pop
+destination register. Gate: final GP == trace GP at segment C entry
+on **2/2 lineages**.
+
+Chain status: gap0 (unlifted) -> gen s1 -> gapA -> gen s2 -> segA ->
+segB -> segC (0x16c03f region, records 1199998..1428514) -> segD
+(0xb/0xc regions) -> gen s3 (10 periods) -> source32a checkpoint.
