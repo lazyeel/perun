@@ -2078,3 +2078,25 @@ Flow now covered by lifted circuits through the source32c checkpoint:
 -> postc -> D4. Next in flow: D4 -> source60 transition, the
 generator session 4 interleaved with source60/F8, the F8 -> pre
 transition, and the 0xd dispatcher chunk before pre-planter.
+
+---
+
+## 102. D4 -> source60 transition lifted — 2026-12-23
+
+`postd4` executes records 1950122..1950547 (425 instructions, 218
+unique in-image PCs): flat straight-line code from the D4 entry to
+the source60 entry, no calls, no conditional branches; writes the
+32-byte cold source60 region (cold+0x48..0x84). Entry RBW: frame 88B,
+table 8B, heap64 16B, depot_src 76B (window 0x7ffff780f240..0x2c4),
+input_buf 39B. Gate: final GP == trace GP at source60 entry and cold
+source60 region == checkpoint bundle tail (cold+0x48, 0x3c bytes), on
+**2/2 lineages**.
+
+Flow covered by lifted circuits now runs: ... -> source32c passes ->
+postc -> D4 -> postd4 -> source60 -> [generator session 4 periods
+interleaved with source60 tail and F8 at record 2065632] -> F8 ->
+F8->pre transition -> 0xd dispatcher -> pre-planter. Remaining
+unlifted chunks in this region: the source60->F8 transitions and the
+generator session 4 periods (the generator circuit is already lifted
+in gen_s3; reuse for session 4 needs entry-state mapping), and the
+0xd dispatcher chunk before the pre-planter checkpoint.
