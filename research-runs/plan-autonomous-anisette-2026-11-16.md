@@ -2135,3 +2135,31 @@ Remaining in this region: the generator-4 periods interleaved with
 the F8 entry (the generator circuit is already lifted; needs
 entry-state chaining), source60->F8 transitions, the F8->pre
 transition, and the 0xd dispatcher chunk before pre-planter.
+
+---
+
+## 104. Fourth generator region lifted (8 periods + F8 insertion) — 2026-12-23
+
+`gen4` executes records 1954330..2177854 (223,524 instructions, 1,135
+unique in-image PCs, identical stream on both lineages): from the
+in-image callee entry (0x59100) right after the source60 tail through
+eight generator-4 periods to the 0xd pre-planter dispatcher entry.
+Structure: periods 1-3, 5-7 are identical 27,805-record periods (same
+circuit as gen_s3); period 4 diverges at period offset 27687 into the
+in-image F8 entry (0xcff1a, 12 F8 iterations, one Bionic malloc call
+at 0xd0681 returning the 20-byte buffer at 0x7ffff78a43c0, plus
+in-image 0xd0/0x57e sub-calls), and period 8 diverges at the same
+offset into the 0xd pre-planter dispatcher path. No conditional
+branches execute; in-image callee calls (0xa5e1c, 0xa692e) are
+emitted as push/pop with callee bodies inline; malloc is modeled by
+the explicit pointer sequence (length 1). Entry RBW: frame 168B,
+table 2548B (with following region pass-through merge), depot_src 4B,
+input_buf 28B. Gate: final GP == trace GP at the 0xd entry on **2/2
+lineages**.
+
+Flow covered by lifted circuits now reaches the pre-planter
+dispatcher: ... -> preg4 -> gen4 -> 0xd dispatcher. Remaining in the
+cold track: the ~142k-record 0xd dispatcher chunk before the
+pre-planter checkpoint (0xdd511), gap0 (wrapper/libc before gen s1),
+the allocator sequences as explicit inputs, and the End entry capture
+for pretail genesis.
