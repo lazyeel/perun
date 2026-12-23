@@ -1811,3 +1811,27 @@ session, wrapper/libc region, not straight-line liftable as one
 segment), the post-copy region between session2 and the source32a
 checkpoint (records 957355..1839946, includes the third generator
 session), and End/WarmState entry genesis (§89 capture gap).
+
+---
+
+## 91. Post-copy segment A lifted — 2026-12-23
+
+`seg_a` executes records 957355..1133417 (176,062 instructions,
+2,761 unique PCs, PC stream identical on both lineages): the first
+chunk after the second generator session's copy loop. No external
+calls (three in-image calls modeled as push/pop of the return
+address), four one-time conditional branches on the measured path,
+no SSE. `div` (32-bit) needed emitter support (EDX:EAX quotient/
+remainder via u128). Memory classes are frame (dominant), the
+generator table, and small heap64/input windows; entry RBW recovered
+from first-load registers (frame 81B, table 60B, heap64 17B,
+input_buf 8B) merged with pass-through bytes of the following
+segment. Gate: final GP == trace GP at the following segment entry
+on **2/2 lineages**.
+
+Chain status from trace entry: gap0 (unlifted wrapper) -> gen
+session1 -> gapA -> gen session2 -> segment A -> segment B
+(0x170001 region) -> segment C (0x16c03f again) -> segment D
+(0xb/0xc regions) -> gen session3 (10 periods before source32a) ->
+source32a checkpoint. Remaining lifts are segments B, C, D in that
+order, then the interleaved gen/source32/D4/F8 region.
