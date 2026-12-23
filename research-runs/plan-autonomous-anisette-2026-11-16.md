@@ -2055,3 +2055,26 @@ lifted checkpoint circuits in the source32c->pre-planter region
 the 0xd dispatcher chunk before pre-planter; plus the End entry
 capture for pretail genesis. No fully synthetic fresh-SPIM `ec=0` is
 claimed yet.
+
+---
+
+## 101. Post-source32c transition lifted — 2026-12-23
+
+`postc` executes records 1948667..1950122 (1,455 instructions, 369
+unique in-image PCs): from the end of the second source32c pass to
+the D4 entry at 0xcd4cf. It contains eight Bionic `free` calls (each
+a 115-record libc span) verified dead by post-call read-before-write
+analysis (no caller-saved register is read before being rewritten),
+followed by the in-image dispatcher path into D4. The frame window is
+anchored at entry RBP with the string-read buffer above it
+(`RBP-0x800`, length 0x4d00; stack range RBP-0x218..RBP+0x44b4);
+input_buf window extended to 0x60 (reads at +0x5b). Entry RBW:
+frame 152B, table 16B, heap64 16B, depot 5B, input_buf 44B. Gate:
+final GP == trace GP at D4 entry and written frame bytes == D4
+checkpoint frame (window-shift corrected), on **2/2 lineages**.
+
+Flow now covered by lifted circuits through the source32c checkpoint:
+... -> source32a -> source32b -> chunks 1-8 -> source32c passes 1-2
+-> postc -> D4. Next in flow: D4 -> source60 transition, the
+generator session 4 interleaved with source60/F8, the F8 -> pre
+transition, and the 0xd dispatcher chunk before pre-planter.
