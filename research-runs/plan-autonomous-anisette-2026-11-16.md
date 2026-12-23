@@ -1861,3 +1861,28 @@ on **2/2 lineages**.
 Chain status: gap0 (unlifted) -> gen s1 -> gapA -> gen s2 -> segA ->
 segB -> segC (0x16c03f region, records 1199998..1428514) -> segD
 (0xb/0xc regions) -> gen s3 (10 periods) -> source32a checkpoint.
+
+---
+
+## 93. Segment C lifted — 2026-12-23
+
+`seg_c` executes records 1199998..1428633 (228,635 instructions,
+2,519 unique PCs, identical stream on both lineages): the
+0x16c03f-region chunk with no conditional branches and no calls.
+The segment passes through three RBP values (sub-frame, second
+callee frame, main frame); the frame window is anchored at entry
+RSP with length 0x5500 covering the absolute stack range. Entry
+RBW recovery (frame 457B, table 296B) required two extensions over
+earlier transpilers, now in `transpile_seg_c.py`: cmp/test
+first-read bytes whose flag outcomes do not pin the value (here a
+dword compared against 1 with a not-equal outcome) are deferred and
+resolved by a backward scan to the last plain store before segment
+entry (forward-transformed through intervening RMW ops); RMW-chain
+inversion and cmp look-ahead carry over from seg_b. Gate: final GP
+== trace GP at segment D entry on **2/2 lineages**.
+
+Chain status: gap0 (unlifted) -> gen s1 -> gapA -> gen s2 -> segA ->
+segB -> segC -> segD (0xb/0xc regions, records
+1428633..1559528) -> gen s3 (10 periods) -> source32a checkpoint,
+with further gen groups interleaved through the source32/D4/F8
+region up to record 2177636.
