@@ -1702,3 +1702,39 @@ the prologue), `digest_prologue_corpus` (2/2 full final state),
 2/2). A fresh-SPIM synthetic provisioning attempt (`ec=0`) is still
 blocked by the two genesis boundaries above (D4 generator period and
 End/WarmState entry genesis); no such attempt is claimed.
+
+---
+
+## 88. D4 input generator lifted; gap structure measured — 2026-12-23
+
+`d4_input_gen` executes the measured generator segment (records
+734616..957355 of tb-cold-unified-v3: eight identical
+27,805-instruction periods — 27,666-instruction r14 word generation
+plus the 139-instruction per-byte writer block at RVA `0xa5cf6` —
+then copy setup and the copy loop into the allocator input buffer).
+222,739 executed instructions, 588 unique PCs, no conditional
+branches; the two in-image calls per period (RVAs `0xa5e1c`/`0xa692e`,
+callee bodies `0x59100`/`0x182400` present in the stream) are modeled
+as push/pop stack effects with callees inline, and the heap table at
+`0x7ffff77fc000` (0x2000 bytes) plus the frame window anchored at
+entry RBP carry the state. `tools/transpile_d4_input_gen.py` asserts
+exact loop reconstruction and recovers the entry read-before-write
+bytes (frame 64, heap 2552, input pre-bytes 4; identical counts on
+both lineages) from first-load destination registers in the trace —
+no checkpoint dump exists at the segment entry (first dump is
+source32a at record 1839946).
+
+Gate: generated 31 bytes == D4 bundle input, final GP == trace GP at
+copy end, and composition generated-input -> lifted D4 circuit ==
+native D4 output checkpoint, on **2/2 lineages**.
+
+Gap structure measured for the remaining genesis: gap0 (trace entry
+to session1 generation, records 0..405193) spans 36,060 unique PCs
+including wrapper/libc code (250 conditional PCs, 192 call/ret PCs),
+so it is not a straight-line liftable segment; the session-entry
+state genesis from SPIM/entropy remains the deep boundary. GapA
+(between generator sessions, records 627633..734616) is mostly
+in-image (8,895 unique PCs, 4 conditional PCs, 16 call/ret PCs) and
+is the next liftable segment. `ColdHeapFields` stay explicit until
+gap0/gapA entry genesis lands; the generator circuit itself is now
+closed over its explicit entry state.
