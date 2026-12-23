@@ -2031,3 +2031,27 @@ cascade). Gates pass on **2/2 lineages** for all five chunks. Chunk 8
 (records 1931682..1944719, entry 0x1459df, 3092 unique PCs, no calls,
 `arena`+`cold` reads, `arena` writes) is the last chunk before the
 source32c checkpoint.
+
+---
+
+## 100. Chunk8 lifted; all post-source32b passes before source32c closed — 2026-12-23
+
+`chunk_n::chunk8` executes records 1931682..1944719 (13,037
+instructions, 3,092 unique PCs, no calls, no conditional branches):
+the last pass before the source32c checkpoint entry at 0x148936. It
+reads/writes the cold buffer (entry RBW includes all 32 bytes of the
+cold tail: frame 176B, arena 1104B, table 40B, cold 32B) and needs
+no malloc stub (`MALLOC_CALLS = 0`). Gate: final GP == trace GP and
+cold tail == source32c checkpoint bundle tail, on **2/2 lineages**.
+
+With chunks 1-8 lifted, the entire path from the source32a checkpoint
+(1839946) to the source32c checkpoint (1944719) is now covered by
+lifted circuits: source32a -> source32b -> chunk1 -> chunk2 ->
+chunk3..7 -> chunk8 -> source32c. What remains in the cold-genesis
+track: gap0 (wrapper/libc entry region before gen s1), the allocator
+sequences at gapA/segD/chunks entries, the transitions between the
+lifted checkpoint circuits in the source32c->pre-planter region
+(c-mid->D4, D4->source60, gen s4 interleaved with source60/F8), and
+the 0xd dispatcher chunk before pre-planter; plus the End entry
+capture for pretail genesis. No fully synthetic fresh-SPIM `ec=0` is
+claimed yet.

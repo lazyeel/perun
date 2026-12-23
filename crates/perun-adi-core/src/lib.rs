@@ -107,6 +107,8 @@ mod chunk6_core;
 mod chunk6_tables;
 mod chunk7_core;
 mod chunk7_tables;
+mod chunk8_core;
+mod chunk8_tables;
 mod chunk2_core;
 mod chunk2_tables;
 mod chunk1_core;
