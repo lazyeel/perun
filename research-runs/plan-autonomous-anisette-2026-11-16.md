@@ -1771,3 +1771,43 @@ the `uv5t6nhkui` entry with checkpoint dumps at the pretail boundary,
 after which the segment can be censused like the other lifts. The
 617-byte assembly (§87) and all downstream End circuits are already
 closed over that boundary.
+
+---
+
+## 90. Inter-session gapA lifted with allocator stubs — 2026-12-23
+
+`gap_a` executes the segment from the first generator session's
+copy-setup entry (record 627652) to the second session's generation
+start (734616): 106,964 instructions, 8,675 unique PCs, identical
+stream on both lineages. The 16 one-time indirect calls are Bionic
+`malloc` (slot `[rbp-0x168]` holds `&malloc` at libc offset 0x19630)
+and `free` (r14 = libc offset 0x19600), identified via the case
+`maps.txt` against the sysroot libc symbol table. Semantic stubs:
+malloc returns the next pointer from the explicit allocator sequence
+in the state (measured pointers in the arena
+`0x7ffff78c8100..0x7ffff78ca400`; allocator genesis at segment entry
+remains a boundary), free is a no-op (verified by post-call GP
+read-before-write analysis: only RAX, which malloc defines, is ever
+read after a call before being rewritten). The four one-time
+conditional branches are a memcpy-style alignment dispatch whose
+outcomes are layout-constant functions; the emitter follows the
+measured path. The segment also carries a full SSE cascade
+(paddd/psubd/pxor/pand/por/pmulld/movdqa/pshufd/pmulld/pmovzxdq/
+pextrq/pextrd/pinsrd/movd/movq/pslld/psrld), emitted over a portable
+`[u8;16]` lane model; no XMM register is read before written at
+entry. Entry memory (frame 120B, arena 224B, table 144->2696B with
+the following generator segment's pass-through RBW merged, heap64
+16B, depot-src 4B, input-buf 8B) is recovered from first-load
+destination registers in the trace.
+
+Gate: final GP == trace GP at session-2 entry, and final frame/table
+bytes at the D4 generator's entry RBW offsets match its recovered
+entry bundle, on **2/2 lineages** — the gen->gapA->gen chain is now
+closed over explicit entry states at both ends (gap0 exit state and
+allocator sequence remain the boundary inputs).
+
+Remaining for full cold genesis: gap0 (trace entry -> first generator
+session, wrapper/libc region, not straight-line liftable as one
+segment), the post-copy region between session2 and the source32a
+checkpoint (records 957355..1839946, includes the third generator
+session), and End/WarmState entry genesis (§89 capture gap).
