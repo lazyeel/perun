@@ -2163,3 +2163,27 @@ cold track: the ~142k-record 0xd dispatcher chunk before the
 pre-planter checkpoint (0xdd511), gap0 (wrapper/libc before gen s1),
 the allocator sequences as explicit inputs, and the End entry capture
 for pretail genesis.
+
+---
+
+## 105. 0xd pre-planter dispatcher lifted — 2026-12-23
+
+`seg9` executes records 2177854..2320554 (142,700 instructions,
+10,028 unique in-image PCs, identical stream on both lineages): the
+0xd dispatcher from the pre-planter region entry (0xd0068) to the
+pre-planter checkpoint at 0xdd511. Eight Bionic `malloc` calls
+(explicit allocator sequence, length 8) and eight `free` calls
+(no-ops with dead caller-saved clobbers), no conditional branches.
+The F8 insertion buffer window (`0x7ffff78a43c0`, 0x20 bytes) is part
+of the state (written at segment start, later read). Entry RBW: frame
+80B, table 256B, input_buf 28B. Gate: final GP == trace GP at the
+pre-planter entry on **2/2 lineages**.
+
+Cold-flow coverage by lifted circuits now runs: gen s1 -> gapA ->
+gen s2 -> segA..D -> gen s3 -> source32a -> source32b -> chunks 1-8
+-> source32c passes -> postc -> D4 -> postd4 -> source60 -> preg4 ->
+gen4 -> seg9 -> pre-planter checkpoint. The remaining unlifted cold
+boundaries are gap0 (wrapper/libc before generator session 1, which
+includes the two M1 registration calls — not straight-line liftable),
+the allocator sequences as explicit entry inputs, and the End entry
+capture for pretail genesis.
