@@ -2187,3 +2187,32 @@ boundaries are gap0 (wrapper/libc before generator session 1, which
 includes the two M1 registration calls — not straight-line liftable),
 the allocator sequences as explicit entry inputs, and the End entry
 capture for pretail genesis.
+
+---
+
+## 106. Gap0 phase 1 lifted (libCoreADI block after the wrapper) — 2026-12-23
+
+`gap0p1` executes records 83209..230969 (147,760 instructions, 10,385
+unique in-image PCs, identical stream on both lineages): the
+libCoreADI part of gap0 immediately after the shared libc prologue
+call, containing eight Bionic `malloc` calls (explicit allocator
+sequence, length 8) and one `free` call (`call rcx` into libc offset
+0x28f90, pthread_rwlock_unlock; the final free at record 230853 is the
+boundary of this segment). Four one-time conditional branches (the
+same memcpy-style dispatch as gapA). Two emitter additions: `pcmpeqd`
+and `blendvps` (implicit xmm0 mask in the two-operand legacy form) for
+the SSE table transform. The free stub reproduces the observed
+caller-saved clobbers (`rax/rcx/rdx/rsi/rdi` at the span return
+record), and the frame window extends above RBP (length
+0x44b0+0x800+0x5000) because the segment reads harness buffers there.
+Entry RBW: frame 112B, arena 32B, table 280B. Gate: final GP == trace
+GP at the segment end on **2/2 lineages**.
+
+Gap0 structure measured: records 0..83209 are the libstoreservicescore
+wrapper + shared libc prologue (call at 0xa1347 into libc 0x28f90, 31
+records); 83209..230969 is gap0p1; 230969..239186 is the phase-2
+wrapper block (18 conditional branches, 22 calls across 4268 unique
+PCs); 239186..405193 is gap0 phase 3 (138k instructions, no
+conditional branches, six malloc calls and eight free calls, harness
+state at 0x55555555d800 plus the SPIM arena at 0x7ffff7814600). The
+two remaining gap0 chunks are phase 2 (branchy wrapper) and phase 3.
