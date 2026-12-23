@@ -4,8 +4,8 @@
 //! Private full-state differential gate for the final-four producer.
 
 use perun_adi_core::end_final4::{
-    canonicalize_final4_memory, canonicalize_final4_registers, final4, transform_final4,
-    Final4State, FINAL4_OUTPUT_LEN,
+    FINAL4_OUTPUT_LEN, Final4State, canonicalize_final4_memory, canonicalize_final4_registers,
+    final4, transform_final4,
 };
 use std::path::{Path, PathBuf};
 
@@ -178,11 +178,11 @@ fn final4_producer_matches_two_complete_native_checkpoint_states() {
             std::panic::set_hook(previous_hook);
             let mut ranges: Vec<(usize, usize)> = Vec::new();
             for offset in needed {
-                if let Some(last) = ranges.last_mut() {
-                    if last.1 == offset {
-                        last.1 = offset + 1;
-                        continue;
-                    }
+                if let Some(last) = ranges.last_mut()
+                    && last.1 == offset
+                {
+                    last.1 = offset + 1;
+                    continue;
                 }
                 ranges.push((offset, offset + 1));
             }

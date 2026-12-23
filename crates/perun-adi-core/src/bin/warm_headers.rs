@@ -226,19 +226,19 @@ fn main() -> ExitCode {
         otp.len()
     );
 
-    if let Some(log_path) = &console_log {
-        if let Ok(log) = std::fs::read_to_string(log_path) {
-            let expected_md = header_value(&log, "X-Apple-I-MD").and_then(|v| b64_decode(&v));
-            let expected_mid = header_value(&log, "X-Apple-I-MD-M").and_then(|v| b64_decode(&v));
-            println!(
-                "mid_match={}",
-                expected_mid.as_deref() == Some(mid.as_slice())
-            );
-            println!(
-                "otp_match_at_epoch={}",
-                expected_md.as_deref() == Some(otp.as_slice())
-            );
-        }
+    if let Some(log_path) = &console_log
+        && let Ok(log) = std::fs::read_to_string(log_path)
+    {
+        let expected_md = header_value(&log, "X-Apple-I-MD").and_then(|v| b64_decode(&v));
+        let expected_mid = header_value(&log, "X-Apple-I-MD-M").and_then(|v| b64_decode(&v));
+        println!(
+            "mid_match={}",
+            expected_mid.as_deref() == Some(mid.as_slice())
+        );
+        println!(
+            "otp_match_at_epoch={}",
+            expected_md.as_deref() == Some(otp.as_slice())
+        );
     }
     ExitCode::SUCCESS
 }

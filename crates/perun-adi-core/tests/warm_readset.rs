@@ -190,11 +190,11 @@ fn overlay_dynamic_addresses(
 fn ranges(addresses: &[usize]) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::new();
     for &address in addresses {
-        if let Some(last) = out.last_mut() {
-            if address == last.1 + 1 {
-                last.1 = address;
-                continue;
-            }
+        if let Some(last) = out.last_mut()
+            && address == last.1 + 1
+        {
+            last.1 = address;
+            continue;
         }
         out.push((address, address));
     }

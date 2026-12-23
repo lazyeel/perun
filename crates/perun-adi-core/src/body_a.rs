@@ -1394,7 +1394,10 @@ mod tests {
             body_bytes + digest_live,
             "the through count is body bytes plus the live digest"
         );
-        eprintln!("THROUGH depot parity: {ok}/192 positions live (body A {body_bytes} + digest {digest_live}; body skips {}/160)", 160 - body_bytes);
+        eprintln!(
+            "THROUGH depot parity: {ok}/192 positions live (body A {body_bytes} + digest {digest_live}; body skips {}/160)",
+            160 - body_bytes
+        );
     }
 
     /// THE WEAVE PARITY: the sixteen selector formulas against the
@@ -1426,10 +1429,10 @@ mod tests {
         for line in tape.lines() {
             let mut fields = Vec::new();
             for f in line.split_whitespace().skip(1) {
-                if let Some((k, v)) = f.split_once('=') {
-                    if let Ok(x) = u32::from_str_radix(v.trim_start_matches("0x"), 16) {
-                        fields.push((k.to_string(), x));
-                    }
+                if let Some((k, v)) = f.split_once('=')
+                    && let Ok(x) = u32::from_str_radix(v.trim_start_matches("0x"), 16)
+                {
+                    fields.push((k.to_string(), x));
                 }
             }
             let is_m1 = fields.iter().any(|(k, v)| k == "store" && *v == 0xE6B9D);

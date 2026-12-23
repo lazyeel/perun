@@ -252,10 +252,10 @@ impl ProvisioningRecord {
             if seen & bit != 0 {
                 return Err(StateError::DuplicateField(tag_byte));
             }
-            if let Some(previous) = last {
-                if tag <= previous {
-                    return Err(StateError::FieldOrder(tag_byte));
-                }
+            if let Some(previous) = last
+                && tag <= previous
+            {
+                return Err(StateError::FieldOrder(tag_byte));
             }
             seen |= bit;
             last = Some(tag);
