@@ -2216,3 +2216,32 @@ PCs); 239186..405193 is gap0 phase 3 (138k instructions, no
 conditional branches, six malloc calls and eight free calls, harness
 state at 0x55555555d800 plus the SPIM arena at 0x7ffff7814600). The
 two remaining gap0 chunks are phase 2 (branchy wrapper) and phase 3.
+
+---
+
+## 107. Gap0 phase 3 lifted — 2026-12-26
+
+`gap0p3` executes records 239186..405193 (166,007 instructions,
+12,077 unique in-image PCs, identical stream on both lineages): the
+libCoreADI block between the phase-2 wrapper and the first generator
+session entry (0xa5bef). No conditional branches execute; nine Bionic
+`malloc` calls (explicit allocator sequence, length 9) and eight
+`free` calls (observed caller-saved clobbers reproduced from the
+trace, same stub approach as gap0p1). The SPIM arena
+(`0x7ffff7814600`, 0xf0 bytes) and harness state
+(`0x55555555d800`, 0x160 bytes) are modeled windows; the depot/source
+window is widened to 0xb0. Emitter additions for this segment:
+`pshufb`, `pmovzxbq`, `pandn`, `psrad` (SSE helper set), `inc`/`dec`
+flag producers (ZF/SF/OF with CF preserved) and `cmovbe`/`cmovg`/
+`cmovl`/`cmove` predicates. Entry RBW: frame 124B, arena 440B, table
+496B, harness 344B. Gate: final GP == trace GP at the generator-session
+entry on **2/2 lineages**.
+
+Flow coverage after this milestone: ... -> gap0p1 (83209..230969) ->
+phase-2 wrapper (230969..239186) -> gap0p3 -> gen s1 -> gapA -> gen s2
+-> segA..D -> gen s3 -> source32a/b -> chunks 1-8 -> source32c ->
+postc -> D4 -> postd4 -> source60 -> preg4 -> gen4 -> seg9 ->
+pre-planter. The only remaining unlifted cold segment is the phase-2
+wrapper (8.2k instructions, 18 conditional branches, 22 calls), plus
+the libstoreservicescore wrapper prologue (records 0..83209) and the
+allocator sequences / End entry capture boundaries.
