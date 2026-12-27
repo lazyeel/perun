@@ -2245,3 +2245,41 @@ pre-planter. The only remaining unlifted cold segment is the phase-2
 wrapper (8.2k instructions, 18 conditional branches, 22 calls), plus
 the libstoreservicescore wrapper prologue (records 0..83209) and the
 allocator sequences / End entry capture boundaries.
+
+---
+
+## 108. Gap0 phase 2 lifted — 2026-12-27
+
+`gap0p2` executes records 230969..239186 (8,217 instructions, 3,969
+unique in-image PCs, identical stream on both lineages): the branchy
+wrapper block between gap0p1 and gap0p3. It contains 29 external libc
+spans (Bionic `free` ×7, `malloc` ×2, pthread rwlock lock/unlock,
+`lstat64`, `__errno`, plus the in-image callee at 0xa8d17, which is
+emitted as push/pop with its body inline) and 18 conditional branches
+forming exact counted loops. External spans are modeled as explicit
+call-boundary effects: per-span post-register files (`span_regs`) plus
+modeled-window writes (`span_writes`) captured from the trace, without
+lifting libc. Two extra modeled windows carry the external compare
+data: `checkbuf` (`0x7ffff78a06a0`, 0x20 bytes) and `tls_errno`
+(`0x7ffff7ffd210`, 0x10 bytes). The two `rdtsc` reads are modeled with
+the frozen TSC pair (`0xD5FAFC5001000` step `0x1000`).
+
+Emitter additions: `rdtsc`, `mul`, `inc`/`dec` flags, `cmovbe`/
+`cmovg`/`cmovl` predicates and the SSE forms `pmovzxbw`, `pmovzxbd`,
+`packusdw`, `packuswb`, `pmullw`, `punpcklqdq`. The pack helpers were
+fixed to the architectural signed-input unsigned-saturation semantics
+(`packusdw`: signed dwords clamped to `0..0xffff`; `packuswb`: signed
+words clamped to `0..0xff`, low 8 bytes from dst words then 8 from src
+words). Entry RBW: frame 176B, arena 440B, table 828B, heap64 16B,
+harness 344B, checkbuf 16B, tls_errno 4B. Gate: final GP == trace GP
+at the phase-3 entry on **2/2 lineages**.
+
+Flow coverage after this milestone: libstoreservicescore wrapper
+(0..83209) -> gap0p1 -> gap0p2 -> gap0p3 -> gen s1 -> gapA -> gen s2
+-> segA..D -> gen s3 -> source32a/b -> chunks 1-8 -> source32c ->
+postc -> D4 -> postd4 -> source60 -> preg4 -> gen4 -> seg9 ->
+pre-planter. Every libCoreADI block from gap0p1 through the
+pre-planter checkpoint is now lifted. Remaining cold boundaries: the
+libstoreservicescore wrapper prologue (records 0..83209), allocator
+sequences as explicit inputs, and the End entry capture for pretail
+genesis.
