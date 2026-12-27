@@ -3,15 +3,15 @@
 
 //! Private differential gate for compact WarmState construction.
 
-use perun_adi_core::identity::Identity;
-use perun_adi_core::otp::run_otp;
-use perun_adi_core::state::{self, ProvisioningRecord};
-use perun_adi_core::warm::WarmState;
-use perun_adi_core::warm_source::{
-    generate_warm_direct_copy, WarmSourceState, DIRECT_FULL_ROUNDS, FRAME_LEN, OUTPUT_LEN, PTM_LEN,
-    RW_WORD_COUNT, TAIL_LEN,
+use perun_warm::identity::Identity;
+use perun_warm::otp::run_otp;
+use perun_warm::state::{self, ProvisioningRecord};
+use perun_warm::warm::WarmState;
+use perun_warm::warm_source::{
+    DIRECT_FULL_ROUNDS, FRAME_LEN, OUTPUT_LEN, PTM_LEN, RW_WORD_COUNT, TAIL_LEN, WarmSourceState,
+    generate_warm_direct_copy,
 };
-use perun_adi_core::warmvm::{CaseBundle, Program};
+use perun_warm::warmvm::{CaseBundle, Program};
 use std::path::PathBuf;
 
 const CASES: [(&str, u64); 7] = [
@@ -29,22 +29,18 @@ fn fields(case: &str, target: &CaseBundle) -> WarmState {
         PathBuf::from(std::env::var_os("PERUN_WARM_SPARSE_OUT").expect("PERUN_WARM_SPARSE_OUT"));
     let heap = std::fs::read(root.join(case).join("heap.bin")).unwrap();
     let direct_copy = heap[0xda180..0xda300].try_into().unwrap();
-    let (source32, auxiliary_a, auxiliary_b) = if case == "tb-end2" {
-        (
-            Some(heap[0x102a4..0x102c4].try_into().unwrap()),
-            Some(heap[0x78d48..0x78d4b].try_into().unwrap()),
-            Some(heap[0x78d7f..0x78d96].try_into().unwrap()),
-        )
+    let source32 = if case == "tb-end2" {
+        Some(heap[0x102a4..0x102c4].try_into().unwrap())
     } else {
-        (None, None, None)
+        None
     };
     WarmState {
         registers: target.gpr,
         xmm: target.xmm,
         direct_copy,
         source32,
-        auxiliary_a,
-        auxiliary_b,
+        auxiliary_a: None,
+        auxiliary_b: None,
     }
 }
 
@@ -106,7 +102,7 @@ fn compact_warm_state_matches_on_all_seven_states() {
             "{case}: PERUNST warm-state round-trip failed"
         );
         let bundle = opened.warm.unwrap().to_case_bundle();
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let actual = run_otp(program, &bundle, epoch).expect("compact WarmState execution");
         assert!(
             actual == target.otp,
@@ -171,7 +167,7 @@ fn generated_direct_copy_seals_and_runs_otp_without_the_captured_field() {
         opened == record,
         "generated WarmState PERUNST round-trip failed"
     );
-    let program = Program::load(lift.join("program.bin").to_str().unwrap()).unwrap();
+    let program = Program::embedded().unwrap();
     let actual = run_otp(program, &opened.warm.unwrap().to_case_bundle(), 1794862800).unwrap();
     assert!(actual == target.otp, "generated direct-copy OTP mismatch");
     eprintln!(

@@ -3,8 +3,8 @@
 
 //! Development-only warm read-set minimization and sparse replay gate.
 
-use perun_adi_core::otp::{run_otp, run_otp_read_set};
-use perun_adi_core::warmvm::{CaseBundle, Program};
+use perun_warm::otp::{run_otp, run_otp_read_set};
+use perun_warm::warmvm::{CaseBundle, Program};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -135,7 +135,7 @@ fn dynamic_warm_state_regions_are_minimal() {
         let target = CaseBundle::load(root.join(format!("case_{case}.bin")).to_str().unwrap())
             .expect("load target state");
         let bundle = substitute_dynamic(&canonical, &target, true, false);
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let actual = run_otp(program, &bundle, 1794862800).expect("dynamic-state warm run");
         assert!(
             actual == target.otp,
@@ -157,7 +157,7 @@ fn sparse_heap_is_sufficient_for_dynamic_warm_state() {
             .expect("load target state");
         target.seeds[5].1 = std::fs::read(sparse_root.join(case).join("heap.bin")).unwrap();
         let bundle = substitute_dynamic(&canonical, &target, true, false);
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let actual = run_otp(program, &bundle, 1794862800).expect("sparse dynamic-state warm run");
         assert!(actual == target.otp, "{case}: sparse heap OTP mismatch");
         eprintln!("{case}: sparse heap-only dynamic substitution matched");
@@ -214,7 +214,7 @@ fn dynamic_warm_state_delta_is_minimal() {
         target.mem.clear();
         target.otp.fill(0);
         let expected = std::fs::read(format!("/home/admin/rig/cases/{case}/cap/otp.bin")).unwrap();
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let (actual, reads) = run_otp_read_set(program, &target, 1794862800).unwrap();
         assert!(actual == expected, "{case}: baseline target OTP mismatch");
 
@@ -230,7 +230,7 @@ fn dynamic_warm_state_delta_is_minimal() {
             .collect();
         eprintln!("{case}: {} differing read bytes", addresses.len());
         let bundle = overlay_dynamic_addresses(&canonical, &target, &addresses);
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let actual = run_otp(program, &bundle, 1794862800).unwrap();
         assert!(
             actual == expected,
@@ -245,7 +245,7 @@ fn dynamic_warm_state_delta_is_minimal() {
                 let mut candidate = addresses[..start].to_vec();
                 candidate.extend_from_slice(&addresses[end..]);
                 let bundle = overlay_dynamic_addresses(&canonical, &target, &candidate);
-                let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+                let program = Program::embedded().unwrap();
                 let actual = run_otp(program, &bundle, 1794862800);
                 if matches!(actual, Ok(ref value) if value == &expected) {
                     addresses = candidate;
@@ -269,7 +269,7 @@ fn dynamic_warm_state_delta_is_minimal() {
             grouped
         );
         let bundle = overlay_dynamic_addresses(&canonical, &target, &addresses);
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let actual = run_otp(program, &bundle, 1794862800).unwrap();
         assert!(actual == expected, "{case}: minimized dynamic set failed");
     }
@@ -357,7 +357,7 @@ fn compact_warm_state_constructor_matches_on_all_states() {
         target.stubs.clear();
         target.mem.clear();
         target.otp.fill(0);
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let (_, reads) = run_otp_read_set(program, &target, epoch).unwrap();
         union_reads.extend(reads);
     }
@@ -370,7 +370,7 @@ fn compact_warm_state_constructor_matches_on_all_states() {
         let target = CaseBundle::load(root.join(format!("case_{case}.bin")).to_str().unwrap())
             .expect("load target state");
         let bundle = construct_warm_bundle(&canonical, &target, &union_reads, &warm_fields(case));
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let actual = run_otp(program, &bundle, epoch).expect("compact warm-state run");
         assert!(
             actual == target.otp,
@@ -393,7 +393,7 @@ fn canonical_layout_needs_only_native_state_substitution() {
         let target = CaseBundle::load(root.join(format!("case_{case}.bin")).to_str().unwrap())
             .expect("load target entry state");
         let bundle = substitute_native_state(&canonical, &target, &native);
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let (actual, reads) =
             run_otp_read_set(program, &bundle, epoch).expect("canonical-layout warm run");
         eprintln!(
@@ -413,7 +413,7 @@ fn sparse_warm_bundles_match_on_all_seven_states() {
     let root = PathBuf::from(std::env::var_os("PERUN_OTP_LIFT").expect("PERUN_OTP_LIFT"));
     let output = std::env::var_os("PERUN_WARM_SPARSE_OUT").map(PathBuf::from);
     for (case, epoch) in CASES {
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let mut full = CaseBundle::load(root.join(format!("case_{case}.bin")).to_str().unwrap())
             .expect("load full warm bundle");
         let expected = full.otp.clone();
@@ -429,7 +429,7 @@ fn sparse_warm_bundles_match_on_all_seven_states() {
         eprintln!("{case}: {} unique byte addresses read", reads.len());
 
         let sparse = sparse_bundle(&full, &reads);
-        let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+        let program = Program::embedded().unwrap();
         let actual = run_otp(program, &sparse, epoch).expect("sparse warm run");
         assert!(actual == expected, "{case}: sparse-state OTP mismatch");
         if let Some(output) = &output {

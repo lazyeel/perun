@@ -1,0 +1,27 @@
+[package]
+name = "perun-warm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone pure-Rust warm ADI lane: compact WarmState, PERUNST v1, warm OTP and MID headers"
+
+[lib]
+name = "perun_warm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "warm_headers"
+path = "src/bin/warm_headers.rs"
+
+[[bin]]
+name = "warmvm"
+path = "src/bin/warmvm.rs"
+
+[[bin]]
+name = "adi_state"
+path = "src/bin/adi_state.rs"
+
+[dependencies]
+
+[dev-dependencies]

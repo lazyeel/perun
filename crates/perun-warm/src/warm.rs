@@ -5,7 +5,9 @@
 //!
 //! This is not a heap/RW dump. Shared lookup/layout values live in
 //! `warm_static`; each provisioning record supplies only its entry registers,
-//! one 384-byte direct-copy source and, when required, small auxiliary fields.
+//! one 384-byte direct-copy source and, when required, the 32-byte source-32
+//! field. Legacy auxiliary fields remain optional for PERUNST v1 wire
+//! compatibility but are not required for host-independent execution.
 
 use crate::warm_static;
 use crate::warmvm::CaseBundle;
@@ -21,8 +23,8 @@ pub const AUXILIARY_B_LEN: usize = 23;
 
 const DIRECT_COPY_ADDRESS: u64 = 0x7ffff78d9180;
 const SOURCE32_ADDRESS: u64 = 0x7ffff780f2a4;
-const AUXILIARY_A_ADDRESS: u64 = 0x7ffff7878d48;
-const AUXILIARY_B_ADDRESS: u64 = 0x7ffff7878d7f;
+const AUXILIARY_A_ADDRESS: u64 = 0x7ffff7877d48;
+const AUXILIARY_B_ADDRESS: u64 = 0x7ffff7877d7f;
 const ENTRY_IP: u64 = 0x7ffff75f13c0;
 const TSC_BASE: u64 = 0xd5f6dda000000;
 const OTP_ADDRESS: u64 = 0x7ffff78b0340;
@@ -39,9 +41,11 @@ pub struct WarmState {
     pub direct_copy: [u8; DIRECT_COPY_LEN],
     /// Optional source-32 bytes required by some provisioned states.
     pub source32: Option<[u8; SOURCE32_LEN]>,
-    /// First optional auxiliary field.
+    /// Legacy optional field retained for PERUNST v1 wire compatibility.
+    /// Host-independent execution derives the stat timestamp canonically, so
+    /// new warm states do not need it.
     pub auxiliary_a: Option<[u8; AUXILIARY_A_LEN]>,
-    /// Second optional auxiliary field.
+    /// Legacy optional field retained for PERUNST v1 wire compatibility.
     pub auxiliary_b: Option<[u8; AUXILIARY_B_LEN]>,
 }
 

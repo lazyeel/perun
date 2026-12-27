@@ -5,17 +5,17 @@
 //!
 //! Unlike `warmvm`'s trace verifier, this module never replays a callee's
 //! recorded register state. The small native ABI is implemented directly:
-//! deterministic malloc layout, free, `lstat`, frozen `gettimeofday` and
-//! pthread rwlock operations. The instruction stream is not read. External
-//! calls are intercepted from the current RIP and the wrapper return is taken
-//! from the initial stack, so recorded stub schedules and stop records are not
-//! inputs either.
-
-use std::collections::BTreeSet;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+//! deterministic malloc layout, free, deterministic `lstat`, frozen
+//! `gettimeofday` and pthread rwlock operations. The instruction stream is not
+//! read from a trace. External calls are intercepted from the current RIP and
+//! the wrapper return is taken from the initial stack, so recorded stub
+//! schedules and stop records are not inputs either. `lstat` never touches the
+//! host filesystem: its stat timestamp is derived from the warm state word the
+//! measured control flow compares against, keeping the path/stat consistency
+//! check host-independent.
 
 use crate::warmvm::{self, CaseBundle, Program, Vm, VmError};
+use std::collections::BTreeSet;
 
 const MALLOC: u64 = 0x7ffff7b76630;
 const FREE: u64 = 0x7ffff7b76600;
@@ -75,24 +75,6 @@ fn malloc_result(site: u64) -> Option<u64> {
     })
 }
 
-fn read_c_string(vm: &Vm, mut address: u64) -> Result<Vec<u8>, VmError> {
-    let mut out = Vec::new();
-    loop {
-        let mut byte = [0u8];
-        vm.mem
-            .read_bytes(address, &mut byte)
-            .map_err(|addr| VmError::Read { addr, len: 1 })?;
-        address = address.wrapping_add(1);
-        if byte[0] == 0 {
-            return Ok(out);
-        }
-        out.push(byte[0]);
-        if out.len() >= 4096 {
-            return Err(VmError::BadOperand("unterminated path"));
-        }
-    }
-}
-
 fn write_bytes(vm: &mut Vm, address: u64, bytes: &[u8]) -> Result<(), VmError> {
     vm.mem
         .write_bytes(address, bytes)
@@ -110,29 +92,30 @@ fn write_u64(vm: &mut Vm, address: u64, value: u64) -> Result<(), VmError> {
     vm.mem.write_uint(address, 8, value)
 }
 
+/// Warm-state word paired with the measured stat timestamp check.
+const LSTAT_MTIME_SOURCE: u64 = 0x7ffff7877d48;
+/// Constant offset between that word and stat.st_mtime.
+const LSTAT_MTIME_BIAS: u64 = 0x1a734622dc7a0d92;
+
 fn lstat(vm: &mut Vm) -> Result<(), VmError> {
-    let path = read_c_string(vm, vm.gpr[RDI])?;
     let stat = vm.gpr[RSI];
-    let metadata =
-        std::fs::symlink_metadata(std::ffi::OsStr::from_bytes(&path)).map_err(VmError::Io)?;
-    // Bionic x86_64 stat layout. Fields not consumed by the engine remain zero.
+    // The measured engine compares this timestamp with the low word in the
+    // regular-file metadata. Deriving it from the state word keeps the branch
+    // outcome consistent without consulting the host path or clock.
+    let stored = vm.mem.read_uint(LSTAT_MTIME_SOURCE, 8)?;
+    let mtime = stored.wrapping_sub(LSTAT_MTIME_BIAS);
+    // Frozen Bionic x86_64 stat layout for the regular 617-byte state file.
     let mut raw = [0u8; 144];
-    raw[0..8].copy_from_slice(&metadata.dev().to_le_bytes());
-    raw[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
-    raw[16..24].copy_from_slice(&metadata.nlink().to_le_bytes());
-    raw[24..28].copy_from_slice(&metadata.mode().to_le_bytes());
-    raw[28..32].copy_from_slice(&metadata.uid().to_le_bytes());
-    raw[32..36].copy_from_slice(&metadata.gid().to_le_bytes());
-    raw[40..48].copy_from_slice(&metadata.rdev().to_le_bytes());
-    raw[48..56].copy_from_slice(&metadata.size().to_le_bytes());
-    raw[56..64].copy_from_slice(&metadata.blksize().to_le_bytes());
-    raw[64..72].copy_from_slice(&metadata.blocks().to_le_bytes());
-    raw[72..80].copy_from_slice(&metadata.atime().to_le_bytes());
-    raw[80..88].copy_from_slice(&metadata.atime_nsec().to_le_bytes());
-    raw[88..96].copy_from_slice(&metadata.mtime().to_le_bytes());
-    raw[96..104].copy_from_slice(&metadata.mtime_nsec().to_le_bytes());
-    raw[104..112].copy_from_slice(&metadata.ctime().to_le_bytes());
-    raw[112..120].copy_from_slice(&metadata.ctime_nsec().to_le_bytes());
+    raw[0..8].copy_from_slice(&48u64.to_le_bytes());
+    raw[8..16].copy_from_slice(&649942u64.to_le_bytes());
+    raw[16..24].copy_from_slice(&1u64.to_le_bytes());
+    raw[24..28].copy_from_slice(&0x81b6u32.to_le_bytes());
+    raw[28..32].copy_from_slice(&1000u32.to_le_bytes());
+    raw[32..36].copy_from_slice(&100u32.to_le_bytes());
+    raw[48..56].copy_from_slice(&617u64.to_le_bytes());
+    raw[56..64].copy_from_slice(&4096u64.to_le_bytes());
+    raw[64..72].copy_from_slice(&8u64.to_le_bytes());
+    raw[88..96].copy_from_slice(&mtime.to_le_bytes());
     write_bytes(vm, stat, &raw)
 }
 

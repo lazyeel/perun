@@ -462,6 +462,7 @@ dependencies = [
 name = "perun-adi-core"
 version = "0.1.0"
 dependencies = [
+ "perun-warm",
  "rustls",
  "rustls-pemfile",
  "ureq 2.12.1",
@@ -488,6 +489,7 @@ dependencies = [
  "perun-adi-win32",
  "perun-core",
  "perun-shims",
+ "perun-warm",
  "ureq 3.4.2",
 ]
 
@@ -506,6 +508,10 @@ dependencies = [
  "linkme",
  "perun-core",
 ]
+
+[[package]]
+name = "perun-warm"
+version = "0.1.0"
 
 [[package]]
 name = "pkg-config"

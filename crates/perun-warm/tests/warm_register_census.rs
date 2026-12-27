@@ -3,8 +3,8 @@
 
 //! Development-only measurement of entry GP/XMM necessity, not a production gate.
 
-use perun_adi_core::otp::run_otp;
-use perun_adi_core::warmvm::{CaseBundle, Program};
+use perun_warm::otp::run_otp;
+use perun_warm::warmvm::{CaseBundle, Program};
 use std::path::{Path, PathBuf};
 
 const CASES: [(&str, u64); 7] = [
@@ -40,7 +40,7 @@ fn zero_each_entry_register_independently() {
                     .otp;
             let mut bundle = load(&root, case);
             bundle.gpr[index] = 0;
-            let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+            let program = Program::embedded().unwrap();
             if !matches!(run_otp(program, &bundle, epoch), Ok(actual) if actual == expected) {
                 failures.push(case);
             }
@@ -56,7 +56,7 @@ fn zero_each_entry_register_independently() {
                     .otp;
             let mut bundle = load(&root, case);
             bundle.xmm[index] = [0; 16];
-            let program = Program::load(root.join("program.bin").to_str().unwrap()).unwrap();
+            let program = Program::embedded().unwrap();
             if !matches!(run_otp(program, &bundle, epoch), Ok(actual) if actual == expected) {
                 failures.push(case);
             }

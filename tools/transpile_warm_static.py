@@ -29,7 +29,12 @@ def ranges(base, data):
         index += 1
         while index < len(data) and data[index] != 0:
             index += 1
-        out.append((base + start, data[start:index]))
+        chunk = data[start:index]
+        if b"/cases/" in chunk:
+            # Environment-specific capture path: the semantic lstat ABI in
+            # otp.rs is host-free and never reads this path from VM memory.
+            continue
+        out.append((base + start, chunk))
     return out
 
 

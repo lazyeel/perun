@@ -6,7 +6,7 @@
 //! Exact Start source-32 stage. No Apple image, capture or native subprocess.
 
 use crate::warm_source32::{
-    WarmSource32State, FRAME_LEN, HIGH_HEAP_LEN, LOW_HEAP_LEN, RW_WORD_COUNT, SOURCE32_LEN,
+    FRAME_LEN, HIGH_HEAP_LEN, LOW_HEAP_LEN, RW_WORD_COUNT, SOURCE32_LEN, WarmSource32State,
 };
 use crate::warm_source32_initial_tables;
 

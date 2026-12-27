@@ -9,9 +9,9 @@
 //! output. Source and tail workspaces are never read by the measured generator.
 
 pub use crate::warm_source_core::{
-    generate_warm_direct_copy, generate_warm_source, InvalidWarmSourceFrame, WarmSourceState,
-    DIRECT_FULL_ROUNDS, DIRECT_TAIL_LEN, FRAME_LEN, FULL_ROUNDS, OUTPUT_LEN, PTM_LEN,
-    RW_WORD_COUNT, TAIL_LEN,
+    DIRECT_FULL_ROUNDS, DIRECT_TAIL_LEN, FRAME_LEN, FULL_ROUNDS, InvalidWarmSourceFrame,
+    OUTPUT_LEN, PTM_LEN, RW_WORD_COUNT, TAIL_LEN, WarmSourceState, generate_warm_direct_copy,
+    generate_warm_source,
 };
 
 #[cfg(test)]

@@ -4,19 +4,19 @@
 //! warmvm: run a lifted ADI warm-OTP case and verify it against the capture.
 //!
 //! ```text
-//! warmvm --program lift/program.bin --case lift/case_tM.bin \
-//!        --trace cases/tM/otp-trace.bin [--stop-rec N] [--no-xmm] [--quiet]
+//! warmvm --case lift/case_tM.bin --trace cases/tM/otp-trace.bin \
+//!        [--program lift/program.bin] [--stop-rec N] [--no-xmm] [--quiet]
 //! ```
 //!
 //! Exit codes: 0 verified + OTP matches the bundle, 1 divergence or error,
 //! 2 usage.
 
-use perun_adi_core::warmvm::{self, CaseBundle, Program, RunOptions, TraceReader};
+use perun_warm::warmvm::{self, CaseBundle, Program, RunOptions, TraceReader};
 use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: warmvm --program <program.bin> --case <case_*.bin> \
+        "usage: warmvm [--program <program.bin>] --case <case_*.bin> \
          --trace <otp-trace.bin> [--stop-rec N] [--no-xmm] [--quiet]"
     );
     std::process::exit(2);
@@ -61,18 +61,25 @@ fn main() -> ExitCode {
         }
         i += 1;
     }
-    let (Some(program_path), Some(case_path), Some(trace_path)) =
-        (program_path, case_path, trace_path)
-    else {
+    let (Some(case_path), Some(trace_path)) = (case_path, trace_path) else {
         usage();
     };
 
-    let program = match Program::load(&program_path) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("warmvm: {program_path}: {e}");
-            return ExitCode::FAILURE;
-        }
+    let program = match program_path {
+        Some(program_path) => match Program::load(&program_path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("warmvm: {program_path}: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => match Program::embedded() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("warmvm: embedded program: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
     };
     let bundle = match CaseBundle::load(&case_path) {
         Ok(b) => b,

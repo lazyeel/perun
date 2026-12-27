@@ -56,7 +56,7 @@ use perun_adi_core::start_source32c::{
     canonicalize_start_source32c_memory, canonicalize_start_source32c_pass1_registers,
     canonicalize_start_source32c_pass2_registers, transform_start_source32c_pass,
 };
-use perun_adi_core::warm_source32::{
+use perun_warm::warm_source32::{
     canonicalize_source32_final_memory, canonicalize_source32_final_registers,
     canonicalize_source32_initial_memory, canonicalize_source32_initial_registers,
     canonicalize_source32_two_pass_memory, canonicalize_source32_two_pass_registers,

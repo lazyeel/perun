@@ -18,9 +18,8 @@
 
 use std::process::ExitCode;
 
-use perun_adi_core::cpim::CpimLayout;
-use perun_adi_core::identity::Identity;
-use perun_adi_core::state::{self, AppleState, ProvisioningRecord, CPIM_LEN, PTM_LEN, TK_LEN};
+use perun_warm::identity::Identity;
+use perun_warm::state::{self, AppleState, CPIM_LEN, PTM_LEN, ProvisioningRecord, TK_LEN};
 
 const USAGE: &str = "\
 usage:
@@ -184,15 +183,51 @@ fn apple_inspect(args: &[String]) -> Result<(), String> {
     println!("native_supported={}", state.is_native_supported());
     println!("blob_len={}", state.blob().len());
     println!("tail_len={}", state.tail().len());
-    if let Ok(cpim) = CpimLayout::parse(state.blob()) {
+    if let Some(cpim) = inspect_cpim_blob(state.blob()) {
         println!("blob_is_cpim=true");
         println!("cpim_version={}", cpim.version);
-        println!("cpim_session={}", hex(&cpim.session));
-        println!("cpim_body_a_digest={}", hex(&cpim.body_a_digest));
-        println!("cpim_body_b_len={}", cpim.body_b.len());
+        println!("cpim_session={}", hex(cpim.session));
+        println!("cpim_body_a_digest={}", hex(cpim.digest));
+        println!("cpim_body_b_len={}", cpim.body_b_len);
         println!("cpim_body_b_version={:#x}", cpim.body_b_version);
     }
     Ok(())
+}
+
+struct CpimPrefix<'a> {
+    version: u32,
+    session: &'a [u8],
+    digest: &'a [u8],
+    body_b_len: usize,
+    body_b_version: u32,
+}
+
+fn inspect_cpim_blob(blob: &[u8]) -> Option<CpimPrefix<'_>> {
+    if blob.len() < 0x18 {
+        return None;
+    }
+    let be32 = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(blob.get(at..at + 4)?.try_into().ok()?))
+    };
+    let version = be32(0)?;
+    let len_a = be32(0x14)? as usize;
+    if len_a != 160 {
+        return None;
+    }
+    let digest_at = 0x18 + len_a;
+    let digest = blob.get(digest_at..digest_at + 32)?;
+    let body_b_len = be32(digest_at + 32)? as usize;
+    let body_b_version = be32(digest_at + 36)?;
+    if digest_at + 40 + body_b_len != blob.len() {
+        return None;
+    }
+    Some(CpimPrefix {
+        version,
+        session: blob.get(0x04..0x14)?,
+        digest,
+        body_b_len,
+        body_b_version,
+    })
 }
 
 fn apple_roundtrip(args: &[String]) -> Result<(), String> {

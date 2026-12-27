@@ -1321,7 +1321,16 @@ pub struct Program {
     pub modules: Vec<(u8, u64, u64)>,
 }
 
+/// Lifted warm-OTP IR embedded in the standalone `perun-warm` artifact.
+/// This is the transcribed instruction program, not an Apple image.
+pub const EMBEDDED_WARM_PROGRAM: &[u8] = include_bytes!("../data/warm_program.bin");
+
 impl Program {
+    /// Parse the embedded lifted warm-OTP program.
+    pub fn embedded() -> Result<Self, VmError> {
+        Self::parse(EMBEDDED_WARM_PROGRAM)
+    }
+
     pub fn load(path: &str) -> Result<Self, VmError> {
         let data = fs::read(path).map_err(VmError::Io)?;
         Self::parse(&data)

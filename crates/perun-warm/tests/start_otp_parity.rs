@@ -22,7 +22,7 @@
 //! The MID law (`MID = f(state)`, one value across the grid) is pinned
 //! by the public Start-state grid in `matrix3`.
 
-use perun_adi_core::warmvm::{self, CaseBundle, Program, RunOptions, TraceReader};
+use perun_warm::warmvm::{self, CaseBundle, Program, RunOptions, TraceReader};
 
 const GRID: [&str; 5] = ["tM", "tI", "tE1794862200", "tE1794863400", "tE1794865200"];
 
@@ -60,8 +60,7 @@ fn warmvm_otp_matches_native_on_the_five_case_grid() {
         }
         let bundle =
             CaseBundle::load(&bundle_path.to_string_lossy()).expect("load the warmvm case bundle");
-        let program = Program::load(&lift_dir.join("program.bin").to_string_lossy())
-            .expect("load the lifted warm-OTP program");
+        let program = Program::embedded().expect("embedded warm-OTP program");
         let mut vm = warmvm::prepare(&bundle, program);
         let mut trace =
             TraceReader::open(&trace_path.to_string_lossy()).expect("open the native trace");

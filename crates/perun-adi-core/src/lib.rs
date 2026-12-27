@@ -32,9 +32,6 @@
 //! * [`cold_stages`] -- the small D4/F8 cold-heap circuits with exact final-store
 //!   boundaries;
 //! * [`cold_heap`] -- capture-free assembly of the complete 160-byte cold heap;
-//! * [`state`]       -- the versioned provisioning-state container and
-//!   the lossless codec for Apple's `adi.pb`;
-//! * [`identity`]    -- the 16-byte `adi_identifier` and its bound half;
 //! * [`spim`]        -- the 347-byte Start input: 264 payload + Body B + tag;
 //! * [`mixer`]       -- the fixed ten-round body-A circuit over an explicit
 //!   semantic initial state (whose own genesis is tracked separately);
@@ -44,15 +41,6 @@
 //!   frame bytes and 224 relocated RW bytes;
 //! * [`digest_stage`] -- the complete 149-instruction, 32-store digest-zone
 //!   circuit over a generated body-A depot;
-//! * [`otp`]         -- independent warm-OTP execution with a semantic native
-//!   ABI rather than trace/callee replay;
-//! * [`warm`]        -- compact semantic WarmState construction without heap/RW
-//!   dumps or a required native `adi.pb`;
-//! * [`warm_source`] -- independent 384-byte warm-source and shifted direct-copy
-//!   generation over an explicit semantic pre-loop state (whose genesis remains
-//!   separate);
-//! * [`warm_source32`] -- three linked Start source-32 stages over explicit
-//!   semantic boundaries;
 //! * [`end_header`] -- the measured fixed 53-byte provisioning-state prefix;
 //! * [`end_final4`] -- the independent 20-iteration producer of the final
 //!   four-byte native state word;
@@ -74,8 +62,9 @@
 //!   explicit semantic intermediate state (not full ProvisioningEnd);
 //! * [`session`]     -- the entropy-to-`session16` KDF, including both measured
 //!   MT twist families and the nonzero-byte output loop;
-//! * [`sha256`]      -- the dependency-free SHA-256/HMAC used by the
-//!   state tag.
+//!
+//! The warm product lane (identity, PERUNST v1 state, warm OTP/MID headers and
+//! warm-source generators) is packaged separately as the `perun-warm` crate.
 //!
 //! The integration layer lives in [`chain`]: the entry vector ->
 //! fold/conveyor -> word channels -> the verdict word, and the CPIM
@@ -208,7 +197,6 @@ pub mod end_tail;
 mod end_tail_core;
 mod end_tail_tables;
 pub mod fold_zone;
-pub mod identity;
 pub mod mixer;
 pub mod mixer_bridge;
 mod mixer_bridge_core;
@@ -228,13 +216,11 @@ mod mixer_tables;
 pub mod mixer_tail;
 mod mixer_tail_core;
 mod mixer_tail_tables;
-pub mod otp;
 pub mod planter;
 mod planter_core;
 mod planter_tables;
 pub mod preplanter;
 pub mod session;
-pub mod sha256;
 pub mod store_adi;
 pub mod store_adi_tables;
 pub mod store_crypto;
@@ -262,18 +248,4 @@ pub mod start_source24;
 pub mod start_source32c;
 mod start_source32c_core;
 mod start_source32c_tables;
-pub mod state;
-pub mod warm;
-pub mod warm_source;
-pub mod warm_source32;
-mod warm_source32_final_core;
-mod warm_source32_final_tables;
-mod warm_source32_initial_core;
-mod warm_source32_initial_tables;
-mod warm_source32_two_pass_core;
-mod warm_source32_two_pass_tables;
-mod warm_source_core;
-mod warm_source_tables;
-mod warm_static;
-pub mod warmvm;
 pub mod word_channels;

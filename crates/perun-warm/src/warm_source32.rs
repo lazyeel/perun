@@ -439,15 +439,17 @@ mod tests {
 
     #[test]
     fn state_rejects_a_truncated_frame() {
-        assert!(WarmSource32State::new(
-            [0; 16],
-            vec![0; 15],
-            [0; LOW_HEAP_LEN],
-            [0; HIGH_HEAP_LEN],
-            [0; RW_WORD_COUNT],
-            [0; SOURCE32_LEN],
-        )
-        .is_err());
+        assert!(
+            WarmSource32State::new(
+                [0; 16],
+                vec![0; 15],
+                [0; LOW_HEAP_LEN],
+                [0; HIGH_HEAP_LEN],
+                [0; RW_WORD_COUNT],
+                [0; SOURCE32_LEN],
+            )
+            .is_err()
+        );
     }
 
     #[test]

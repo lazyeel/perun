@@ -28,7 +28,7 @@
 //! native `qi864985u0` lift, still pending.
 
 use perun_adi_core::body_a::generate_body_from_tapes;
-use perun_adi_core::state::AppleState;
+use perun_warm::state::AppleState;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 

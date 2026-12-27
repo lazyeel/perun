@@ -464,17 +464,17 @@ mod tests {
             };
             let words = arc4random_words(&draw, 5).expect("five words");
             assert_eq!(
-                crate::sha256::digest(&words_bytes(&words)),
+                perun_warm::sha256::digest(&words_bytes(&words)),
                 hex32(outputs_hash)
             );
             let MtSeedKey { seed, key } = mt_seed_and_key(&draw);
             let mut seed_key = seed.to_le_bytes().to_vec();
             seed_key.extend(words_bytes(&key));
-            assert_eq!(crate::sha256::digest(&seed_key), hex32(seed_key_hash));
+            assert_eq!(perun_warm::sha256::digest(&seed_key), hex32(seed_key_hash));
             let stream = arc4random_words(&draw, ARC4_WORDS_MAX).expect("complete buffer");
             assert_eq!(stream.len(), ARC4_WORDS_MAX);
             assert_eq!(
-                crate::sha256::digest(&words_bytes(&stream)),
+                perun_warm::sha256::digest(&words_bytes(&stream)),
                 hex32(stream_hash)
             );
         }
@@ -535,7 +535,7 @@ mod tests {
         for (draw, expected) in cases {
             let session = session16_from_entropy(draw);
             assert!(session.iter().all(|byte| *byte != 0));
-            assert_eq!(crate::sha256::digest(&session), hex32(expected));
+            assert_eq!(perun_warm::sha256::digest(&session), hex32(expected));
         }
     }
 

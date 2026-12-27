@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use perun_adi_core::identity::Identity;
+use perun_warm::identity::Identity;
 
 const BIN: &str = env!("CARGO_BIN_EXE_adi_state");
 

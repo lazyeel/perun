@@ -934,7 +934,7 @@ mod tests {
         let msg: Vec<u8> = (0..36).map(|i| i as u8).collect();
         let seed: Vec<u8> = (0..20).map(|i| i as u8).collect();
         let oaep = encode_initial_oaep(&msg, &seed).unwrap();
-        let digest = crate::sha256::digest(&oaep);
+        let digest = perun_warm::sha256::digest(&oaep);
         assert_eq!(
             hex(&digest),
             "4400cab9404347548e920cf6ecaf094e525f4fc9e0be8ff60d4d73e9dcbf1f45"
@@ -975,7 +975,7 @@ mod tests {
         }
         let blob: Vec<u8> = (0..448).map(|i| ((i * 7) & 0xff) as u8).collect();
         let sig = sign_sap_request(&session_key, &nonce, &blob, b"<plist>hello</plist>").unwrap();
-        let digest = crate::sha256::digest(&sig);
+        let digest = perun_warm::sha256::digest(&sig);
         assert_eq!(
             hex(&digest),
             "9d6006a26b66d9ee19eede664414c66f8c1d0448bd9f1846ad6336cabd9a41a9"

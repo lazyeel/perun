@@ -7,8 +7,8 @@
 //! selected case/state inputs).
 //!
 //! ```text
-//! warm_headers --lift <dir> --case <case>.bin [--epoch N | --now] --out <file>
-//! warm_headers --lift <dir> --state <perunst> --identity <16-byte file> --now --out <file>
+//! warm_headers --case <case>.bin [--epoch N | --now] --out <file>
+//! warm_headers --state <perunst> --identity <16-byte file> --now --out <file>
 //! ```
 //!
 //! The header block is written to `--out` with mode 0600; stdout prints
@@ -16,17 +16,18 @@
 //! compared against an Android oracle capture's recorded headers and
 //! only the boolean outcomes are printed.
 
-use perun_adi_core::identity::Identity;
-use perun_adi_core::otp::run_otp_headers;
-use perun_adi_core::state;
-use perun_adi_core::warm::anisette_header_lines;
-use perun_adi_core::warmvm::{CaseBundle, Program};
+use perun_warm::identity::Identity;
+use perun_warm::otp::run_otp_headers;
+use perun_warm::state;
+use perun_warm::warm::anisette_header_lines;
+use perun_warm::warmvm::{CaseBundle, Program};
 use std::io::Write;
 use std::process::ExitCode;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: warm_headers --lift <dir> (--case <case>.bin | --state <perunst> --identity <file>) \
+        "usage: warm_headers [--lift <dir> | --program <program.bin>] \
+         (--case <case>.bin | --state <perunst> --identity <file>) \
          [--epoch <secs> | --now] --out <file> [--console-log <console.log>]"
     );
     std::process::exit(2);
@@ -71,6 +72,7 @@ fn header_value(log: &str, key: &str) -> Option<String> {
 
 fn main() -> ExitCode {
     let mut lift: Option<String> = None;
+    let mut program_path: Option<String> = None;
     let mut case: Option<String> = None;
     let mut state_path: Option<String> = None;
     let mut identity_path: Option<String> = None;
@@ -84,6 +86,10 @@ fn main() -> ExitCode {
             "--lift" => {
                 i += 1;
                 lift = args.get(i).cloned();
+            }
+            "--program" => {
+                i += 1;
+                program_path = args.get(i).cloned();
             }
             "--case" => {
                 i += 1;
@@ -125,16 +131,25 @@ fn main() -> ExitCode {
         }
         i += 1;
     }
-    let (Some(lift), Some(epoch), Some(out_path)) = (lift, epoch, out_path) else {
+    let (Some(epoch), Some(out_path)) = (epoch, out_path) else {
         usage();
     };
-
-    let program = match Program::load(&format!("{lift}/program.bin")) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("warm_headers: program: {e}");
-            return ExitCode::FAILURE;
-        }
+    let program_path = program_path.or_else(|| lift.map(|dir| format!("{dir}/program.bin")));
+    let program = match program_path.as_deref() {
+        Some(path) => match Program::load(path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("warm_headers: program: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => match Program::embedded() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("warm_headers: embedded program: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
     };
 
     let bundle = if let Some(case_path) = &case {

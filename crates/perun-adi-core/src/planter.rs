@@ -620,7 +620,7 @@ mod tests {
         ];
         for (arena, expected) in cases {
             assert_eq!(
-                crate::sha256::digest(&schedule_from_arena(&arena)),
+                perun_warm::sha256::digest(&schedule_from_arena(&arena)),
                 expected
             );
         }
@@ -655,7 +655,7 @@ mod tests {
         for (arena, expected) in arenas.into_iter().zip(expected) {
             let tables = window_tables_from_arena(&arena);
             let joined: Vec<u8> = tables.into_iter().flatten().collect();
-            assert_eq!(crate::sha256::digest(&joined), expected);
+            assert_eq!(perun_warm::sha256::digest(&joined), expected);
         }
     }
 

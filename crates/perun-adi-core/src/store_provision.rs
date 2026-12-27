@@ -19,7 +19,7 @@
 
 #![allow(clippy::all, unused_parens, dead_code, unused_variables, unused_assignments, non_snake_case)]
 
-use crate::sha256;
+use perun_warm::sha256;
 use crate::store_adi::{
     apply_linear, AdiError, StateBody, ANDROID_SECONDARY_LEN, PROFILE_GRANDSLAM, PROFILE_STORE,
 };

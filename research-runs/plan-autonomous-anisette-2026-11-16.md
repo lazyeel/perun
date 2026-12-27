@@ -2283,3 +2283,53 @@ pre-planter checkpoint is now lifted. Remaining cold boundaries: the
 libstoreservicescore wrapper prologue (records 0..83209), allocator
 sequences as explicit inputs, and the End entry capture for pretail
 genesis.
+
+---
+
+## 109. Warm lane audited and packaged as standalone `perun-warm` — 2026-12-27
+
+Audit result: the warm execution path is complete over the compact state and
+has **no code dependency on planter genesis, `mixer_genesis`, `preplanter`,
+cold Start/End cores, Apple images, Bionic or capture files**. Every moved
+module (`otp`, `warm`, `warmvm`, `state`, `identity`, `sha256`, `warm_source`,
+`warm_source32`) now lives in a separate zero-dependency crate
+`crates/perun-warm`; `perun-adi-core` depends one-way on `perun-warm` for
+state/identity/sha256 and the cold-chain `warm_source32` generator, and
+`perun-cli` depends on it for the Android Store identity hash.
+
+Two real host/staging defects found during the audit were fixed:
+
+- `otp::lstat` previously called host `symlink_metadata` on a fixed capture
+  path `/home/admin/rig/cases/tM/adi-data/adi.pb`, printed inside
+  `warm_static` as a 40-byte lookup range. That made the warm path depend on
+  a host filesystem path and leaked an environment path into production data.
+  The static range is removed from the generated `warm_static` (and rejected
+  by `tools/transpile_warm_static.py`), and the lstat ABI is now host-free:
+  it writes the frozen Bionic `statx` regular-file layout without opening any
+  path, deriving the one timestamp the measured control flow compares from
+  the paired warm-state word at `0x7ffff7877d48`. No host path, clock, or
+  filesystem metadata remains in the warm path; header generation was
+  verified inside a mount namespace with `/home/admin/rig` hidden.
+- The legacy auxiliary-field addresses in `WarmState::to_case_bundle` were
+  off by `0x1000` (`0x7ffff7878d48/7d7f` instead of `0x7ffff7877d48/7d7f`),
+  so the 3/23-byte optional fields were never actually overlaid. With the
+  host-free lstat the compact gate also passes with those legacy fields
+  omitted on all 7 states (only the 32-byte source32 field remains required
+  for the tb-end2-class state); the tag-8 wire format is preserved.
+
+Packaging adds the packaged lifted IR at `crates/perun-warm/data/warm_program.bin`
+(1,657,904 bytes, sha256 `cc6d699d9dfb4a4a…`, 65,755 instructions) and
+`Program::embedded()`, so `warm_headers`/`warmvm` run with no external lift
+directory by default. `--lift`/`--program` remain optional overrides. The
+crate also carries its own CLIs (`warm_headers`, `warmvm`, `adi_state`) and
+all warm gates: `state_cli`, `embedded_program`, `otp_corpus`,
+`warm_register_census`, `warm_readset`, `start_otp_parity`, `warm_state`
+(7/7 compact states, generated direct-copy PERUNST gate), plus the
+`warm_source`/`warm_source32` checkpoint gates. Release binaries build with
+no dependency on `perun-adi-core`; an isolated run with `/home/admin/rig`
+bind-mounted empty reproduced the tb-end1 and tM MID/OTP byte-for-byte.
+Workspace tests and Clippy are green, including the moved cold-chain gate
+(`cold_heap_chain`, generated independent inputs=8). Warm remains independent
+of planter genesis; the upstream cold genesis that produces the 384-byte
+direct-copy and 32-byte source inputs for arbitrary fresh states is still an
+explicit boundary and is not claimed closed.

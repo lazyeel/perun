@@ -158,7 +158,7 @@ impl AndroidIdentity {
         );
         let hardware_hash: [u8; 20] =
             sha1(format!("hiro:hardware:v1:{android_id}").as_bytes());
-        let local_user_hash = hex_encode(&perun_adi_core::sha256::digest(device_id.as_bytes()));
+        let local_user_hash = hex_encode(&perun_warm::sha256::digest(device_id.as_bytes()));
         Ok(AndroidIdentity {
             android_id,
             store_guid,
